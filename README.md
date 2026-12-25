@@ -11,11 +11,12 @@ This is a community project. It is not part of Blood, and the Blood team does no
 | Package | What it does | Maintainer |
 |---|---|---|
 | [dockerfile](packages/dockerfile) | Reads Dockerfiles into their instructions | @yuseferi |
+| [ini](packages/ini) | Reads and writes INI files, with sections, comments, quoted values and line numbers in errors | @yuseferi |
 
 To use one:
 
 ```sh
-blood pkg add github:yuseferi/blood-contrib@v0.1.0 --path packages/dockerfile
+blood pkg add github:yuseferi/blood-contrib@v0.2.0 --path packages/dockerfile
 ```
 
 Blood is pre-alpha and changes often. This repository is tested with Blood 0.0.23.

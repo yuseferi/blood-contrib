@@ -1,0 +1,222 @@
+namespace ini
+
+/// Why an INI file could not be read or written, and the line where that shows (0 when writing).
+pub struct Error { pub line: u64, pub reason: str }
+
+/// A `key = value` line. The value has lost its quotes and escapes.
+@derive(Eq, Show)
+pub struct Entry { pub key: str, pub value: str, pub line: u64 }
+
+/// A `[name]` header and the entries below it. Keys that come before any header are in a section named `""`.
+@derive(Eq, Show)
+pub struct Section { pub name: str, pub line: u64, pub entries: Vec<Entry> }
+
+/// The sections of a file in the order they were written. A name can appear more than once.
+@derive(Eq, Show)
+pub struct File { pub sections: Vec<Section> }
+
+/// A file with nothing in it.
+pub fn empty() -> File { File { sections: [] } }
+
+/// Reads INI text: `[section]` headers, `key = value` lines, `;` and `#` comments, and `"quoted"` values.
+pub fn parse(src: str) -> File fails { Error } {
+    let file = empty()
+    let body = if src.starts_with("\u{feff}") { src[3..].clone() } else { src.clone() }
+    let lines = body.split("\n")
+    let i: u64 = 0
+    while i < lines.len() {
+        let at = i + 1
+        i += 1
+        let l = trim(lines[i - 1])
+        if l == "" || is_comment(l.byte(0)) { continue }
+        if l.byte(0) == 91 {
+            let close = l.find("]") ?? 0
+            if close == 0 { fail Error { line: at, reason: "the section header has no closing ]" } }
+            let name = trim(l[1..close])
+            if name == "" { fail Error { line: at, reason: "the section has no name" } }
+            if !only_comment(l[close + 1..]) { fail Error { line: at, reason: "there is text after the ]" } }
+            file.sections.push(Section { name, line: at, entries: [] })
+            continue
+        }
+        let eq = l.find("=") ?? 0
+        if eq == 0 {
+            if l.byte(0) == 61 { fail Error { line: at, reason: "the key is empty" } }
+            fail Error { line: at, reason: "expected key = value, but there is no =" }
+        }
+        let key = trim(l[..eq])
+        let value = read_value(l[eq + 1..], at)?
+        if file.sections.len() == 0 { file.sections.push(Section { name: "", line: at, entries: [] }) }
+        let last = file.sections.len() - 1
+        file.sections[last].entries.push(Entry { key, value, line: at })
+    }
+    file
+}
+
+/// The value of the last `key` in the sections called `section`, or nothing. Names are compared exactly.
+pub fn File.get(f: File, section: str, key: str) -> Option<str> {
+    let found: Option<str> = .None
+    for s in f.sections {
+        if s.name == section {
+            for e in s.entries { if e.key == key { found = .Some(e.value.clone()) } }
+        }
+    }
+    found
+}
+
+/// Every value of `key` in the sections called `section`, in the order of the file.
+pub fn File.get_all(f: File, section: str, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in f.sections {
+        if s.name == section {
+            for e in s.entries { if e.key == key { out.push(e.value.clone()) } }
+        }
+    }
+    out
+}
+
+/// Gives the last `key` of the last section called `section` a new value, and adds the key or the section if they are not there.
+/// Nothing is checked until `format`.
+pub fn File.set(mut f: File, section: str, key: str, value: str) {
+    let si: u64 = f.sections.len()
+    let j: u64 = 0
+    while j < f.sections.len() {
+        if f.sections[j].name == section { si = j }
+        j += 1
+    }
+    if si == f.sections.len() { f.sections.push(Section { name: section.clone(), line: 0, entries: [] }) }
+    let ei: u64 = f.sections[si].entries.len()
+    let k: u64 = 0
+    while k < f.sections[si].entries.len() {
+        if f.sections[si].entries[k].key == key { ei = k }
+        k += 1
+    }
+    if ei == f.sections[si].entries.len() {
+        f.sections[si].entries.push(Entry { key: key.clone(), value: value.clone(), line: 0 })
+    } else {
+        f.sections[si].entries[ei].value = value.clone()
+    }
+}
+
+/// Writes the file as text that `parse` reads back to the same sections, keys and values. Values are quoted where they have to be.
+/// Fails when a name or key could not be read back, such as a key with an `=` in it or one that starts with a byte order mark.
+pub fn format(f: File) -> str fails { Error } {
+    let out = ""
+    let n: u64 = 0
+    for s in f.sections {
+        if s.name == "" {
+            if n > 0 { fail Error { line: 0, reason: "the section with no name has to be the first" } }
+        } else {
+            if !valid_name(s.name) { fail Error { line: 0, reason: "\"${s.name}\" cannot be a section name" } }
+            if n > 0 { out.push("\n") }
+            out.push("[${s.name}]\n")
+        }
+        for e in s.entries {
+            if !valid_key(e.key) { fail Error { line: 0, reason: "\"${e.key}\" cannot be a key" } }
+            out.push("${e.key} = ${quote(e.value)}\n")
+        }
+        n += 1
+    }
+    out
+}
+
+/// The value as it has to be written after the `=`: in quotes with escapes if it would not be read back as it is.
+pub fn quote(value: str) -> str {
+    let need = value.starts_with(" ") || value.starts_with("\t") || value.ends_with(" ") || value.ends_with("\t")
+    let n = value.len()
+    let i: u64 = 0
+    while !need && i < n {
+        let b = value.byte(i)
+        if b == 34 || b == 92 || b == 59 || b == 35 || b == 10 || b == 13 || b == 9 { need = true }
+        i += 1
+    }
+    if !need { return value.clone() }
+    let out = "\""
+    let run: u64 = 0
+    i = 0
+    while i < n {
+        let b = value.byte(i)
+        let esc = if b == 34 { "\\\"" } else if b == 92 { "\\\\" } else if b == 10 { "\\n" } else if b == 13 { "\\r" } else if b == 9 { "\\t" } else { "" }
+        if esc != "" {
+            out.push(value[run..i])
+            out.push(esc)
+            run = i + 1
+        }
+        i += 1
+    }
+    out.push(value[run..n])
+    out.push("\"")
+    out
+}
+
+priv fn is_comment(b: u8) -> bool { b == 59 || b == 35 }
+
+priv fn is_blank(b: u8) -> bool { b == 32 || b == 9 || b == 13 }
+
+/// Without the spaces, tabs and carriage returns at both ends. Only ASCII ones count.
+priv fn trim(s: str) -> str {
+    let from: u64 = 0
+    let to = s.len()
+    while from < to && is_blank(s.byte(from)) { from += 1 }
+    while to > from && is_blank(s.byte(to - 1)) { to -= 1 }
+    s[from..to].clone()
+}
+
+/// Whether there is nothing left on a line, or only a comment.
+priv fn only_comment(rest: str) -> bool {
+    let t = trim(rest)
+    t == "" || is_comment(t.byte(0))
+}
+
+/// The value after the `=` as it is on the line, without its quotes and escapes, or without a comment at the end.
+priv fn read_value(raw: str, at: u64) -> str fails { Error } {
+    let lead: u64 = 0
+    while lead < raw.len() && is_blank(raw.byte(lead)) { lead += 1 }
+    let v = raw[lead..]
+    let n = v.len()
+    let i: u64 = 0
+    if n > 0 && v.byte(0) == 34 {
+        let out = ""
+        let run: u64 = 1
+        i = 1
+        while i < n {
+            let b = v.byte(i)
+            if b == 34 {
+                out.push(v[run..i])
+                if !only_comment(v[i + 1..]) { fail Error { line: at, reason: "there is text after the closing quote" } }
+                return out
+            }
+            if b == 92 {
+                out.push(v[run..i])
+                let e: u8 = if i + 1 < n { v.byte(i + 1) } else { 0 }
+                if e == 34 { out.push("\"") } else if e == 92 { out.push("\\") } else if e == 110 { out.push("\n") } else if e == 114 { out.push("\r") } else if e == 116 { out.push("\t") } else {
+                    fail Error { line: at, reason: "a \\ in quotes has to be followed by \", \\, n, r or t" }
+                }
+                i += 2
+                run = i
+                continue
+            }
+            i += 1
+        }
+        fail Error { line: at, reason: "the quoted value has no closing quote" }
+    }
+    // A ; or # starts a comment only after a blank, so that `a#b`, `k=#ff00ff` and `http://x/#top` stay whole.
+    // The first character of the value counts as after a blank only if there was one between the = and it.
+    i = 0
+    while i < n {
+        if is_comment(v.byte(i)) && ((i == 0 && lead > 0) || (i > 0 && is_blank(v.byte(i - 1)))) { break }
+        i += 1
+    }
+    trim(v[..i])
+}
+
+priv fn valid_name(s: str) -> bool {
+    if s == "" || is_blank(s.byte(0)) || is_blank(s.byte(s.len() - 1)) { return false }
+    !s.contains("]") && !s.contains("\n")
+}
+
+priv fn valid_key(s: str) -> bool {
+    if s == "" || is_blank(s.byte(0)) || is_blank(s.byte(s.len() - 1)) { return false }
+    let b = s.byte(0)
+    if b == 91 || is_comment(b) || s.starts_with("\u{feff}") { return false }
+    !s.contains("=") && !s.contains("\n")
+}
