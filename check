@@ -40,11 +40,12 @@ for dir in packages/${only:-*}; do
     find "$dir" -name '*.blood' -exec grep -Eq '^test "' {} + || say "$dir: add at least one test"
     grep -qF "| [$name](packages/$name) |" README.md || say "README.md: add a row for $name to the table of packages"
 done
-[ "$bad" = 0 ] || exit 1
-
 [ ! -f package.lock ] || blood pkg fetch
 target=${only:+packages/$only}
-blood check $target
-blood lint $target
-blood test $target
+# The code is checked even if a file above is not finished yet. Tests only make sense if it compiles.
+if blood check $target; then
+    blood lint $target || bad=1
+    blood test $target || bad=1
+else bad=1; fi
+[ "$bad" = 0 ] || { echo "Not done yet: see above." >&2; exit 1; }
 echo "All good."

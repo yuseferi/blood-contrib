@@ -7,14 +7,14 @@ This repository holds small packages for the Blood language, one per folder in `
 1. Check that Blood does not have it: `blood guide packages` lists its own packages, and `blood guide std` the standard library. Look in `packages/` and the open pull requests too.
 2. `./new NAME "What it does." GITHUB_USER` makes `package.blood`, `NAME.blood`, `NAME_tests.blood` and `README.md`, and adds a row to the table in the main README. Ask the person for their GitHub name if you do not know it.
 3. Write the code and the tests together. `packages/dockerfile` is an example to copy from.
-4. Run `./check NAME` after each step. It prints `FILE: what to do` for problems, then runs `blood check`, `blood lint` and `blood test`.
+4. Run `./check NAME` after each step. It prints `FILE: what to do` for unfinished files, then runs `blood check`, `blood lint` and `blood test`.
 5. Run `./check` once at the end. It has to print `All good.`
 
 Change only the files of your package, its row in the README, and `package.lock` if you added a dependency.
 
 ## Done means
 
-- `./check` prints `All good.`, with no lint findings in your package.
+- `./check` prints `All good.`, with no `warning` or `advice` from lint for your package.
 - The tests cover normal input, empty input and broken input. Broken input gives an error and never a trap (a crash).
 - If a well-known tool or a specification does the same, you compared the results with it. The README says how, with real numbers. Never write that you tested something if you did not.
 - The README has an example that you ran, and the limits.
@@ -44,6 +44,10 @@ Things that go wrong most:
 - `v[i]` crashes when `i` is too large. Check the length first.
 - `u64` cannot go below 0: `a - b` crashes if `b` is larger.
 - `??` binds more loosely than `==`: write `(x ?? 0) == 1`.
+- Numbers need a type when nothing else gives one: `let n: u64 = 0`. For a character, write `let q: std.text.Char = 0`, and later `q = std.text.Char(0)`.
+- Parameters are borrowed. To return or store one, write `word.clone()`.
+- Character tests such as "is this an ASCII letter" are plain comparisons: `c >= 'a' && c <= 'z'`.
+- Small types of plain values need `@derive(Copy)` above them, or `blood lint` mentions it.
 - Elements of a list are borrowed in a `for` loop. Use `.clone()` to keep one.
 - Failures are declared: `pub fn parse(s: str) -> File fails { Error }`. Return one with `fail Error { .. }`, pass it on with `?`, and look at it in a test with `match try parse(s) { .Ok(f) => .., .Err(e) => .. }`.
 - Tests go in `NAME_tests.blood` with `namespace NAME.tests`, and call the package by its full name.
