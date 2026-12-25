@@ -1,0 +1,7 @@
+/// Prints a Dockerfile as JSON.
+Package {
+    name: "dockerfile_json"
+    entry: "dockerfile_json.main"
+    caps: [.Env, .Fs, .Stdio]
+    deps: [Dep { name: "dockerfile", caps: [] }]
+}

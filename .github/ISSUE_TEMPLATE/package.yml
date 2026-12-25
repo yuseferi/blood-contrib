@@ -1,0 +1,19 @@
+name: Ask for a package or offer one
+description: Something Blood is missing that could live here
+labels: [package wanted]
+body:
+  - type: textarea
+    attributes:
+      label: What should it do?
+      description: One or two sentences, and a few lines of code that would use it if you can.
+    validations:
+      required: true
+  - type: dropdown
+    attributes:
+      label: Do you want to write it?
+      options: ["Yes", "Yes, with some help", "No, but I would use it"]
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Related Blood issue, specification or library

@@ -1,0 +1,16 @@
+name: Something is wrong
+description: A package here gives a wrong result, fails or is unclear
+labels: [bug]
+body:
+  - type: input
+    attributes:
+      label: Package and version
+      placeholder: dockerfile v0.1.0
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: What happened, and what did you expect?
+      description: The smallest input that shows it helps most.
+    validations:
+      required: true

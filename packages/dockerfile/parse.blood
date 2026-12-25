@@ -1,0 +1,217 @@
+namespace dockerfile
+
+/// Why a Dockerfile could not be read, and the line where that shows.
+pub struct Error { pub line: u64, pub reason: str }
+
+/// A `name=value` of an `ENV` or `LABEL`. Quotes are still there: see `unquote`.
+@derive(std.Json)
+pub struct Pair { pub name: str, pub value: str }
+
+@derive(std.Json)
+pub struct Instruction {
+    /// In capitals, such as `RUN`. Names Docker does not know are kept too.
+    pub name: str,
+    /// Options before the arguments, such as `--from=build`, without their quotes.
+    pub flags: Vec<str>,
+    /// The arguments. `RUN`, `CMD`, `USER` and others that take a whole line have it as one argument.
+    pub args: Vec<str>,
+    /// Whether the arguments were written as a JSON list, such as `["sh", "-c"]`.
+    pub json: bool,
+    /// What an `ENV` or `LABEL` sets. `args` is empty then.
+    pub pairs: Vec<Pair>,
+    /// The instruction inside an `ONBUILD`, or nothing.
+    pub trigger: Vec<Instruction>,
+    pub heredocs: Vec<Heredoc>,
+    /// The comments above it, without the `#`.
+    pub comments: Vec<str>,
+    /// Its first and last line, counted from 1.
+    pub line: u64,
+    pub end_line: u64,
+}
+
+@derive(std.Json)
+pub struct File {
+    /// A backslash, or a backtick if an `# escape=` line asks for it.
+    pub escape: str,
+    /// The image of a `# syntax=` line, or an empty string.
+    pub syntax: str,
+    pub instructions: Vec<Instruction>,
+}
+
+/// Reads a Dockerfile the way Docker's own parser does.
+pub fn parse(src: str) -> File fails { Error } {
+    let lines = split_lines(src)
+    let file = File { escape: "\\", syntax: "", instructions: [] }
+    let i = directives(lines, mut file)?
+    let escape: std.text.Char = if file.escape == "`" { 96 } else { 92 }
+    let comments: Vec<str> = []
+    while i < lines.len() {
+        let head = trim(lines[i])
+        let start = i + 1
+        if head.starts_with("#") {
+            i += 1
+            let note = trim(head[1..])
+            if note == "" { comments.clear() } else { comments.push(note) }
+            continue
+        }
+        // Only blanks before the first word are dropped, since those after the last can matter to the line below.
+        let (part, more) = continued(trim_start(lines[i]), escape)
+        i += 1
+        if !more && trim(part) == "" { continue }
+        let whole = part
+        while more && i < lines.len() {
+            let next = trim(lines[i])
+            if next != "" && !next.starts_with("#") {
+                let (p, m) = continued(lines[i], escape)
+                whole.push(p)
+                more = m
+            }
+            i += 1
+        }
+        let ins = instruction(whole, escape, start)?
+        let opens: Vec<Heredoc> = if takes_heredocs(ins) { heredocs(whole) } else { [] }
+        for h in opens {
+            let doc = h.clone()
+            let closed = false
+            while i < lines.len() && !closed {
+                let bare = marker(lines[i], doc.chomp)
+                if bare == doc.name { closed = true } else {
+                    doc.content.push(lines[i])
+                    doc.content.push("\n")
+                }
+                i += 1
+            }
+            if !closed { fail Error { line: start, reason: "the block <<${doc.name} is not closed" } }
+            if ins.trigger.len() > 0 { ins.trigger[0].heredocs.push(doc) } else { ins.heredocs.push(doc) }
+        }
+        ins.comments = std.mem.take(mut comments)
+        ins.end_line = i
+        if ins.trigger.len() > 0 { ins.trigger[0].end_line = i }
+        file.instructions.push(ins)
+    }
+    if file.instructions.len() == 0 { fail Error { line: lines.len(), reason: "there are no instructions" } }
+    file
+}
+
+priv fn split_lines(src: str) -> Vec<str> {
+    let body = if src.starts_with("\u{feff}") { src[3..].clone() } else { src.clone() }
+    let out = body.split("\n")
+    // What follows the last line break is only a line if there is something in it.
+    if out.len() > 0 && out[out.len() - 1] == "" { let _ = out.pop() ?? "" }
+    out
+}
+
+/// The line as it is compared with the name that closes a block.
+priv fn marker(line: str, chomp: bool) -> str {
+    let from: u64 = 0
+    let to = line.len()
+    while to > 0 && line.byte(to - 1) == 13 { to -= 1 }
+    while chomp && from < to && line.byte(from) == 9 { from += 1 }
+    line[from..to].clone()
+}
+
+priv fn trim_start(s: str) -> str {
+    let cs = chars(s)
+    let i: u64 = 0
+    while i < cs.len() && is_blank(cs[i]) { i += 1 }
+    text(cs[i..])
+}
+
+/// Reads the `# name=value` lines at the very top and gives the number of the line after them.
+priv fn directives(lines: Vec<str>, mut file: File) -> u64 fails { Error } {
+    let seen: Vec<str> = []
+    let i: u64 = 0
+    while i < lines.len() {
+        let l = trim(lines[i])
+        if !l.starts_with("#") { break }
+        let at = l.find("=") ?? 0
+        if at == 0 { break }
+        let name = std.text.lower(trim(l[1..at]))
+        let value = trim(l[at + 1..])
+        if value == "" || (name != "syntax" && name != "escape" && name != "check") { break }
+        if seen.contains(name) { fail Error { line: i + 1, reason: "# $name= can only be given once" } }
+        if name == "escape" {
+            if value != "\\" && value != "`" { fail Error { line: i + 1, reason: "# escape= must be \\ or `" } }
+            file.escape = value.clone()
+        }
+        if name == "syntax" { file.syntax = first(value).0.clone() }
+        seen.push(name)
+        i += 1
+    }
+    i
+}
+
+/// The line without the escape that joins it to the next, and whether there was one.
+priv fn continued(line: str, escape: std.text.Char) -> (str, bool) {
+    let cs = chars(line)
+    let n = cs.len()
+    if n > 0 && cs[n - 1] == 13 { n -= 1 }
+    let end = n
+    while end > 0 && (cs[end - 1] == 32 || cs[end - 1] == 9) { end -= 1 }
+    if end == 0 || cs[end - 1] != escape || (end > 1 && cs[end - 2] == escape) { return (text(cs[..n]), false) }
+    (text(cs[..end - 1]), true)
+}
+
+priv fn takes_heredocs(i: Instruction) -> bool {
+    if i.trigger.len() > 0 { return takes_heredocs(i.trigger[0]) }
+    (i.name == "RUN" || i.name == "COPY" || i.name == "ADD") && !i.json
+}
+
+priv fn instruction(line: str, escape: std.text.Char, at: u64) -> Instruction fails { Error } {
+    let (word, tail) = first(trim(line))
+    let (flags, left) = take_flags(tail, escape)
+    let rest = trim(left)
+    let out = Instruction { name: std.text.upper(word), flags, args: [], json: false, pairs: [], trigger: [], heredocs: [], comments: [], line: at, end_line: at }
+    if rest == "" { return out }
+    match out.name {
+        "ENV" | "LABEL" => { out.pairs = pairs(rest, out.name, escape, at)? }
+        "ONBUILD" => { out.trigger.push(instruction(rest, escape, at)?) }
+        "ARG" => { out.args = quoted_words(rest, escape) }
+        "FROM" | "EXPOSE" => { out.args = split(rest) }
+        "ADD" | "COPY" | "VOLUME" => {
+            if json_list(rest, at)? is .Some(l) { out.args = l; out.json = true } else { out.args = split(rest) }
+        }
+        "RUN" | "CMD" | "ENTRYPOINT" | "SHELL" => {
+            if json_list(rest, at)? is .Some(l) { out.args = l; out.json = true } else { out.args.push(rest) }
+        }
+        "HEALTHCHECK" => {
+            let (kind, command) = first(rest)
+            out.args.push(kind)
+            if command != "" {
+                if json_list(command, at)? is .Some(l) {
+                    for a in l { out.args.push(a.clone()) }
+                    out.json = true
+                } else { out.args.push(command) }
+            }
+        }
+        _ => { out.args.push(rest) }
+    }
+    out
+}
+
+/// The strings of a JSON list, or nothing if `s` is not one. A list of anything else is an error.
+priv fn json_list(s: str, at: u64) -> Option<Vec<str>> fails { Error } {
+    if !s.starts_with("[") { return .None }
+    if (try std.json.decode<Vec<str>>(s)) is .Ok(l) { return .Some(l) }
+    if (try std.json.format_pretty(s)) is .Ok(_) { fail Error { line: at, reason: "a JSON list can only have strings in it" } }
+    .None
+}
+
+priv fn pairs(rest: str, name: str, escape: std.text.Char, at: u64) -> Vec<Pair> fails { Error } {
+    let out: Vec<Pair> = []
+    let all = quoted_words(rest, escape)
+    if all.len() == 0 { return out }
+    if !all[0].contains("=") {
+        // The old form: `ENV name the rest is the value`.
+        let (key, value) = first(rest)
+        if value == "" { fail Error { line: at, reason: "$name needs a name and a value" } }
+        out.push(Pair { name: key, value })
+        return out
+    }
+    for w in all {
+        let eq = w.find("=") ?? w.len()
+        if eq == w.len() { fail Error { line: at, reason: "$name has \"$w\" without a =" } }
+        out.push(Pair { name: w[..eq].clone(), value: w[eq + 1..].clone() })
+    }
+    out
+}

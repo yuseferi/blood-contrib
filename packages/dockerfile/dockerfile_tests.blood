@@ -1,0 +1,74 @@
+namespace dockerfile.tests
+
+priv fn read(src: str) -> dockerfile.File {
+    let .Ok(f) = try dockerfile.parse(src) else { assert false; return dockerfile.File { escape: "", syntax: "", instructions: [] } }
+    f
+}
+
+priv fn refused(src: str) -> str {
+    match try dockerfile.parse(src) {
+        .Ok(_) => "read"
+        .Err(e) => "${e.line}: ${e.reason}"
+    }
+}
+
+test "instructions have flags, arguments and lines" {
+    let f = read("FROM --platform=linux/amd64 golang:1.25 AS build\n\n# copies\n# all of it\ncopy --from=\"a b\" x \\\n  # not part of it\n  y\nCMD [\"a\", \"b c\"]\n")
+    assert f.instructions.len() == 3
+    let from = f.instructions[0].clone()
+    assert from.name == "FROM" && from.flags == ["--platform=linux/amd64"] && from.args == ["golang:1.25", "AS", "build"]
+    let copy = f.instructions[1].clone()
+    assert copy.name == "COPY" && copy.flags == ["--from=a b"] && copy.args == ["x", "y"]
+    assert copy.line == 5 && copy.end_line == 7 && copy.comments == ["copies", "all of it"]
+    assert f.instructions[2].json && f.instructions[2].args == ["a", "b c"]
+}
+
+test "ENV has an old and a new form" {
+    let f = read("ENV a the rest\nENV b=1 c=\"x y\" d=x\\ y\n")
+    assert f.instructions[0].pairs[0].name == "a" && f.instructions[0].pairs[0].value == "the rest"
+    let p = f.instructions[1].pairs.clone()
+    assert p.len() == 3 && p[1].value == "\"x y\"" && p[2].value == "x\\ y"
+}
+
+test "heredocs keep their text" {
+    let f = read("RUN <<-\"EOF\" cat 3<<B\n\techo $$x\n\tEOF\nb\nB\nUSER me\n")
+    let docs = f.instructions[0].heredocs.clone()
+    assert docs.len() == 2 && docs[0].content == "\techo $$x\n" && docs[0].chomp && !docs[0].expand
+    assert docs[1].fd == 3 && docs[1].content == "b\n" && docs[1].expand
+    assert f.instructions[1].name == "USER" && f.instructions[1].line == 6
+}
+
+test "ONBUILD holds another instruction" {
+    let f = read("ONBUILD RUN --network=none make\n")
+    assert f.instructions[0].args.len() == 0
+    let t = f.instructions[0].trigger[0].clone()
+    assert t.name == "RUN" && t.flags == ["--network=none"] && t.args == ["make"]
+}
+
+test "the first lines can change the escape" {
+    let f = read("# syntax=docker/dockerfile:1\n# escape=`\nRUN dir C:\\ `\n  D:\\\n")
+    assert f.syntax == "docker/dockerfile:1" && f.escape == "`"
+    assert f.instructions.len() == 1 && f.instructions[0].args == ["dir C:\\   D:\\"]
+}
+
+test "mistakes are refused with their line" {
+    assert refused("") == "0: there are no instructions"
+    assert refused("FROM a\nENV x\n") == "2: ENV needs a name and a value"
+    assert refused("ENV a=1 b\n") == "1: ENV has \"b\" without a ="
+    assert refused("CMD [\"a\", 1]\n") == "1: a JSON list can only have strings in it"
+    assert refused("FROM a\nRUN <<EOF\nx\n") == "2: the block <<EOF is not closed"
+    assert refused("# escape=x\nFROM a\n") == "1: # escape= must be \\ or `"
+}
+
+test "unquote" {
+    assert (dockerfile.unquote("\"a b\"c' d'") ?? "?") == "a bc d"
+    assert (dockerfile.unquote("a\\ b \"\\\"\\x\" '\\'") ?? "?") == "a b \"\\x \\"
+    assert (dockerfile.unquote("`\"C:\\x", "`") ?? "?") == "\"C:\\x"
+    assert dockerfile.unquote("'a").is_none()
+}
+
+test "odd input is survived" {
+    for s in ["\\", "\"", "RUN", "RUN \\", "RUN --", "COPY --\"", "ENV =", "RUN <<", "RUN <<\"", "HEALTHCHECK", "ONBUILD", "ONBUILD ONBUILD", "#", "\u{feff}", "é \u{2003}é", "RUN $${", "CMD ["] {
+        assert refused(s) == "read" || refused(s).contains(": ")
+    }
+}

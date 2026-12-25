@@ -1,0 +1,48 @@
+#!/bin/sh
+# Starts a package: ./new NAME "What it does." GITHUB_USER
+set -eu
+cd "$(dirname "$0")"
+name=${1:-} about=${2:-} user=${3:-}
+if [ -z "$name" ] || [ -z "$about" ] || [ -z "$user" ]; then
+    echo 'usage: ./new NAME "What it does." GITHUB_USER' >&2
+    exit 2
+fi
+if ! printf '%s' "$name" | grep -Eq '^[a-z][a-z0-9_]*$'; then
+    echo "The name can have small letters, digits and _, and starts with a letter: $name" >&2
+    exit 2
+fi
+dir=packages/$name
+if [ -e "$dir" ]; then echo "$dir already exists" >&2; exit 2; fi
+mkdir -p "$dir"
+cat > "$dir/package.blood" <<EOF
+/// $about
+Package {
+    name: "$name"
+    caps: []
+}
+EOF
+cat > "$dir/$name.blood" <<EOF
+namespace $name
+
+/// Says hello. Replace this with your own functions.
+pub fn hello(who: str) -> str { "hello \$who" }
+EOF
+cat > "$dir/${name}_tests.blood" <<EOF
+namespace $name.tests
+
+test "says hello" {
+    assert $name.hello("you") == "hello you"
+}
+EOF
+cat > "$dir/README.md" <<EOF
+# $name
+
+$about
+
+Maintainer: @${user#@}
+
+\`\`\`blood
+let s = $name.hello("you")
+\`\`\`
+EOF
+echo "Created $dir. Next: edit $dir/$name.blood, then run ./check $name"

@@ -1,0 +1,138 @@
+namespace dockerfile
+
+/// What Docker counts as a blank.
+priv fn is_blank(c: u32) -> bool {
+    (c >= 9 && c <= 13) || c == 32 || c == 0x85 || c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000
+}
+
+/// The blanks that end the name of an instruction, which are fewer.
+priv fn is_space(c: u32) -> bool { c == 32 || c == 9 || (c >= 11 && c <= 13) }
+
+priv fn chars(s: str) -> Vec<std.text.Char> {
+    let out: Vec<std.text.Char> = []
+    for c in std.text.chars(s) { out.push(c) }
+    out
+}
+
+priv fn text(cs: [std.text.Char]) -> str {
+    let out = ""
+    for c in cs { out.push_char(c) }
+    out
+}
+
+priv fn trim(s: str) -> str {
+    let cs = chars(s)
+    let from: u64 = 0
+    let to = cs.len()
+    while from < to && is_blank(cs[from]) { from += 1 }
+    while to > from && is_blank(cs[to - 1]) { to -= 1 }
+    text(cs[from..to])
+}
+
+/// Splits at blanks, whatever quotes there are.
+priv fn split(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = ""
+    for c in std.text.chars(s) {
+        if is_space(c) {
+            if word != "" { out.push(word); word = "" }
+        } else { word.push_char(c) }
+    }
+    if word != "" { out.push(word) }
+    out
+}
+
+/// The first word and what follows it.
+priv fn first(s: str) -> (str, str) {
+    let cs = chars(s)
+    let i: u64 = 0
+    while i < cs.len() && !is_space(cs[i]) { i += 1 }
+    let word = text(cs[..i])
+    while i < cs.len() && is_space(cs[i]) { i += 1 }
+    (word, text(cs[i..]))
+}
+
+/// Splits at blanks outside quotes. Quotes and escapes stay in the words.
+priv fn quoted_words(s: str, escape: std.text.Char) -> Vec<str> {
+    let cs = chars(s)
+    let out: Vec<str> = []
+    let word = ""
+    let quote: std.text.Char = 0
+    let i: u64 = 0
+    while i < cs.len() {
+        let c = cs[i]
+        i += 1
+        if quote == 0 && is_blank(c) {
+            if word != "" { out.push(word); word = "" }
+            continue
+        }
+        if c == escape && quote != 39 {
+            if i == cs.len() { break }
+            word.push_char(c)
+            word.push_char(cs[i])
+            i += 1
+            continue
+        }
+        if quote == 0 && (c == 34 || c == 39) { quote = c }
+        else if c == quote { quote = std.text.Char(0) }
+        word.push_char(c)
+    }
+    if word != "" { out.push(word) }
+    out
+}
+
+/// Takes the `--name=value` options off the front. Their quotes and escapes are resolved.
+priv fn take_flags(s: str, escape: std.text.Char) -> (Vec<str>, str) {
+    let cs = chars(s)
+    let out: Vec<str> = []
+    let i: u64 = 0
+    loop {
+        while i < cs.len() && is_blank(cs[i]) { i += 1 }
+        if i + 1 >= cs.len() || cs[i] != 45 || cs[i + 1] != 45 { return (out, text(cs[i..])) }
+        let word = ""
+        let quote: std.text.Char = 0
+        while i < cs.len() && (quote != 0 || !is_blank(cs[i])) {
+            let c = cs[i]
+            i += 1
+            if quote == 0 && (c == 34 || c == 39) { quote = c; continue }
+            if quote != 0 && c == quote { quote = std.text.Char(0); continue }
+            if c == escape {
+                if i == cs.len() { break }
+                word.push_char(cs[i])
+                i += 1
+                continue
+            }
+            word.push_char(c)
+        }
+        if word == "--" { return (out, text(cs[i..])) }
+        out.push(word)
+    }
+}
+
+/// Removes the quotes and escapes from a value such as `"a b"`, the way Docker does before it uses one.
+/// Variables are left as they are. Gives nothing if a quote is not closed.
+pub fn unquote(s: str, escape: str = "\\") -> Option<str> {
+    let esc: std.text.Char = if escape == "`" { 96 } else { 92 }
+    let cs = chars(s)
+    let out = ""
+    let quote: std.text.Char = 0
+    let i: u64 = 0
+    while i < cs.len() {
+        let c = cs[i]
+        i += 1
+        if quote == 0 && (c == 34 || c == 39) { quote = c; continue }
+        if quote != 0 && c == quote { quote = std.text.Char(0); continue }
+        if c == esc && quote != 39 {
+            if i == cs.len() { break }
+            // Inside double quotes only these can be escaped.
+            if quote == 0 || cs[i] == 34 || cs[i] == 36 || cs[i] == esc {
+                out.push_char(cs[i])
+                i += 1
+                continue
+            }
+        }
+        out.push_char(c)
+    }
+    if quote != 0 { return .None }
+    .Some(out)
+}

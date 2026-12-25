@@ -1,0 +1,5 @@
+/// Reads Dockerfiles into their instructions, with flags, arguments, heredocs, comments and line numbers.
+Package {
+    name: "dockerfile"
+    caps: []
+}

@@ -1,0 +1,30 @@
+#!/bin/sh
+# Runs what CI runs: ./check for everything, ./check NAME for one package.
+set -eu
+cd "$(dirname "$0")"
+bad=0
+say() { echo "$1" >&2; bad=1; }
+only=${1:-}
+if [ -n "$only" ] && [ ! -d "packages/$only" ]; then echo "There is no packages/$only" >&2; exit 2; fi
+for dir in packages/${only:-*}; do
+    name=${dir#packages/}
+    [ -f "$dir/README.md" ] || { say "$dir needs a README.md"; continue; }
+    [ -f "$dir/package.blood" ] || { say "$dir needs a package.blood"; continue; }
+    grep -Eq '^Maintainer: @[A-Za-z0-9-]+' "$dir/README.md" || say "$dir/README.md needs a line such as: Maintainer: @your-name"
+    head -1 "$dir/package.blood" | grep -q '^/// ' || say "$dir/package.blood needs to start with /// and what the package does"
+    grep -Eq "^ *name: \"$name\"" "$dir/package.blood" || say "$dir/package.blood needs name: \"$name\", like its folder"
+    grep -Eq '^ *caps:' "$dir/package.blood" || say "$dir/package.blood needs caps, such as caps: [] for no access to the computer"
+    ! grep -Eq '^ *version:' "$dir/package.blood" || say "$dir/package.blood must not have a version: all packages use the tag of this repository"
+    find "$dir" -name '*.blood' -exec grep -Eq '^test "' {} + || say "$dir needs a test"
+done
+[ "$bad" = 0 ] || exit 1
+if [ -n "$only" ]; then
+    blood check "packages/$only"
+    blood lint "packages/$only"
+    blood test "packages/$only"
+else
+    blood check
+    blood lint
+    blood test
+fi
+echo "All good."
