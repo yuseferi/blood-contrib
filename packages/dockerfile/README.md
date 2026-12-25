@@ -5,7 +5,7 @@ Reads Dockerfiles into their instructions, with flags, arguments, heredocs, comm
 Maintainer: @yuseferi
 
 ```sh
-blood pkg add github:yuseferi/blood-contrib@v0.1.0 --path packages/dockerfile
+blood pkg add github:yuseferi/blood-contrib@v0.2.0 --path packages/dockerfile
 ```
 
 ```blood

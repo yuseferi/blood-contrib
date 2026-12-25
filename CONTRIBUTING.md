@@ -7,7 +7,7 @@ Small pull requests are easiest to review. You can always open an issue or a dra
 `./new` makes a folder in `packages/` and adds it to the README. `./check NAME` tells you what is missing. To be merged, a package needs:
 
 1. **A use beyond one program.** It should also not be something [Blood already has](https://github.com/anomalyco/blood/blob/dev/pkg/README.md).
-2. **Tests.** If a well-known tool or specification does the same thing, compare with it and say how in the README.
+2. **Tests.** If a well-known tool or specification does the same thing, compare with it and say how in the README. Use made-up or public files, never private ones.
 3. **A short README** with an example, what it cannot do and a `Maintainer: @you` line.
 4. **Only the access it needs.** Most packages can keep `caps: []`. If yours needs files or the network, say why.
 5. **A license that allows it.** What you add is under the MIT license. If you follow someone else's code, name the project and include its license.

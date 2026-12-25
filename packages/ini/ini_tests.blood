@@ -1,0 +1,131 @@
+namespace ini.tests
+
+priv fn read(src: str) -> ini.File {
+    let .Ok(f) = try ini.parse(src) else { assert false; return ini.empty() }
+    f
+}
+
+priv fn refused(src: str) -> str {
+    match try ini.parse(src) {
+        .Ok(_) => "read"
+        .Err(e) => "${e.line}: ${e.reason}"
+    }
+}
+
+test "sections, keys and comments" {
+    let f = read("; top\nname = x\n\n[core]\n# note\nbare=false\n  editor =  vim -u NONE  \n[remote \"origin\"]\nurl = https://a.b/c#d ; trailing\n")
+    assert f.sections.len() == 3
+    assert f.sections[0].name == "" && f.sections[0].entries[0].line == 2
+    assert f.sections[1].name == "core" && f.sections[1].line == 4 && f.sections[1].entries.len() == 2
+    assert f.sections[1].entries[1].line == 7
+    assert f.get("", "name") == .Some("x")
+    assert f.get("core", "bare") == .Some("false")
+    assert f.get("core", "editor") == .Some("vim -u NONE")
+    assert f.get("remote \"origin\"", "url") == .Some("https://a.b/c#d")
+    assert f.get("core", "nope") == .None
+    let c = read("color=#ff00ff\nother = #ff00ff\nthird =;x\nfourth=a;b\n")
+    assert c.get("", "color") == .Some("#ff00ff") && c.get("", "other") == .Some("")
+    assert c.get("", "third") == .Some(";x") && c.get("", "fourth") == .Some("a;b")
+    assert f.get("nope", "bare") == .None
+}
+
+test "quoted values keep blanks, comment marks and escapes" {
+    let f = read("a = \"  x ; y # z  \"\nb = \"tab\\there\\nline \\\"q\\\" \\\\\" ; c\nc = \"\"\nd =\n")
+    assert f.get("", "a") == .Some("  x ; y # z  ")
+    assert f.get("", "b") == .Some("tab\there\nline \"q\" \\")
+    assert f.get("", "c") == .Some("")
+    assert f.get("", "d") == .Some("")
+}
+
+test "repeated keys and sections" {
+    let f = read("[a]\nk = 1\nk = 2\n[b]\nk = 3\n[a]\nk = 4\n")
+    assert f.sections.len() == 3
+    assert f.get("a", "k") == .Some("4")
+    assert f.get_all("a", "k") == ["1", "2", "4"]
+    assert f.get_all("b", "k") == ["3"]
+}
+
+test "line endings, a byte order mark and other letters" {
+    let f = read("\u{feff}[é]\r\nnäme = wörld\r\n")
+    assert f.get("é", "näme") == .Some("wörld")
+    assert f.sections[0].line == 1 && f.sections[0].entries[0].line == 2
+}
+
+test "empty input" {
+    assert read("").sections.len() == 0
+    assert read("\n\n  \n; only a comment\n# another\n").sections.len() == 0
+}
+
+test "broken input is an error with a line" {
+    assert refused("[a]\n[b\n") == "2: the section header has no closing ]"
+    assert refused("\n[]\n") == "2: the section has no name"
+    assert refused("[a] x\n") == "1: there is text after the ]"
+    assert refused("[a] ; fine\nk = v\n") == "read"
+    assert refused("k = v\njunk\n") == "2: expected key = value, but there is no ="
+    assert refused("a=1\n = v\n") == "2: the key is empty"
+    assert refused("a = \"open\n") == "1: the quoted value has no closing quote"
+    assert refused("a = \"x\" y\n") == "1: there is text after the closing quote"
+    assert refused("\n\na = \"x\\q\"\n") == "3: a \\ in quotes has to be followed by \", \\, n, r or t"
+    assert refused("a = \"x\\") == "1: a \\ in quotes has to be followed by \", \\, n, r or t"
+    assert refused("[") == "1: the section header has no closing ]"
+    assert refused("=") == "1: the key is empty"
+    assert refused("a = \"é") == "1: the quoted value has no closing quote"
+}
+
+test "quote only where needed" {
+    assert ini.quote("plain value") == "plain value"
+    assert ini.quote("") == ""
+    assert ini.quote(" x") == "\" x\""
+    assert ini.quote("a;b") == "\"a;b\""
+    assert ini.quote("a\"b\\c\nd") == "\"a\\\"b\\\\c\\nd\""
+}
+
+test "format and parse give back the same values" {
+    let f = read("top = 1\n[a b]\nk = \"  v ; w \"\nq = \"x\\ny\"\nempty =\n[c]\nu = ünï \"cøde\"\n")
+    let text = ini.format(f) ?? ""
+    assert text == "top = 1\n\n[a b]\nk = \"  v ; w \"\nq = \"x\\ny\"\nempty = \n\n[c]\nu = \"ünï \\\"cøde\\\"\"\n"
+    let g = read(text)
+    assert g.sections.len() == f.sections.len()
+    assert g.get("a b", "k") == .Some("  v ; w ")
+    assert g.get("a b", "q") == .Some("x\ny")
+    assert g.get("c", "u") == .Some("ünï \"cøde\"")
+    assert (ini.format(g) ?? "") == text
+}
+
+test "set adds and replaces" {
+    let f = read("[a]\nk = 1\n")
+    f.set("a", "k", "2")
+    f.set("a", "new", "x y")
+    f.set("b", "z", " pad ")
+    f.set("", "top", "t")
+    assert f.get("a", "k") == .Some("2")
+    assert f.get("a", "new") == .Some("x y")
+    assert f.sections.len() == 3
+    let again = read("[b]\n")
+    again.set("", "top", "t")
+    // the unnamed section was added after [b], so it cannot be written
+    assert (try ini.format(again)) is .Err(_)
+    let g = read(ini.format(ini.empty()) ?? "x")
+    assert g.sections.len() == 0
+}
+
+test "names and keys that cannot be read back are refused when writing" {
+    let f = ini.empty()
+    f.set("a", "b=c", "x")
+    assert (try ini.format(f)) is .Err(_)
+    let g = ini.empty()
+    g.set("a]b", "k", "x")
+    assert (try ini.format(g)) is .Err(_)
+    let h = ini.empty()
+    h.set("a", "; k", "x")
+    assert (try ini.format(h)) is .Err(_)
+    let i = ini.empty()
+    i.set("a", "k\nx", "x")
+    assert (try ini.format(i)) is .Err(_)
+    let j = ini.empty()
+    j.set("", " ", "x")
+    assert (try ini.format(j)) is .Err(_)
+    let k = ini.empty()
+    k.set("", "\u{feff}k", "x")
+    assert (try ini.format(k)) is .Err(_)
+}

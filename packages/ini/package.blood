@@ -1,0 +1,5 @@
+/// Reads and writes INI files, with sections, comments, quoted values and line numbers in errors.
+Package {
+    name: "ini"
+    caps: []
+}
