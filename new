@@ -1,18 +1,31 @@
 #!/bin/sh
-# Starts a package: ./new NAME "What it does." GITHUB_USER
+# Starts a package. Without arguments it asks. With them it does not:
+#   ./new NAME "What it does." [GITHUB_USER]
 set -eu
 cd "$(dirname "$0")"
+usage='usage: ./new NAME "What it does." [GITHUB_USER]'
+fail() { echo "$1" >&2; exit 2; }
+case "${1:-}" in -h|--help) echo "$usage"; exit 0 ;; esac
+
 name=${1:-} about=${2:-} user=${3:-}
-if [ -z "$name" ] || [ -z "$about" ] || [ -z "$user" ]; then
-    echo 'usage: ./new NAME "What it does." GITHUB_USER' >&2
-    exit 2
+[ -n "$user" ] || user=$(gh api user -q .login 2>/dev/null || true)
+if [ $# -eq 0 ] && [ -t 0 ]; then
+    printf 'Name (small letters, such as ini): '; read -r name
+    printf 'What does it do, in one sentence? '; read -r about
+    printf 'Your GitHub name%s: ' "${user:+ [$user]}"; read -r answer
+    user=${answer:-$user}
 fi
-if ! printf '%s' "$name" | grep -Eq '^[a-z][a-z0-9_]*$'; then
-    echo "The name can have small letters, digits and _, and starts with a letter: $name" >&2
-    exit 2
-fi
+user=${user#@}
+[ -n "$name" ] && [ -n "$about" ] || fail "$usage"
+[ -n "$user" ] || fail "Your GitHub name is missing. $usage"
+printf '%s' "$name" | grep -Eq '^[a-z][a-z0-9_]*$' || fail "\"$name\" does not work as a name. Use small letters, digits and _, and start with a letter."
+printf '%s' "$user" | grep -Eq '^[A-Za-z0-9-]+$' || fail "\"$user\" is not a GitHub name."
+case "$about" in *'|'*|*'
+'*) fail 'Leave | and line breaks out of the sentence.' ;; esac
+case "$about" in *.) ;; *) about="$about." ;; esac
 dir=packages/$name
-if [ -e "$dir" ]; then echo "$dir already exists" >&2; exit 2; fi
+[ ! -e "$dir" ] || fail "$dir already exists."
+
 mkdir -p "$dir"
 cat > "$dir/package.blood" <<EOF
 /// $about
@@ -39,10 +52,33 @@ cat > "$dir/README.md" <<EOF
 
 $about
 
-Maintainer: @${user#@}
+Maintainer: @$user
 
 \`\`\`blood
 let s = $name.hello("you")
 \`\`\`
+
+## Limits
+
+TODO: what it does not do, and how you tested it.
 EOF
-echo "Created $dir. Next: edit $dir/$name.blood, then run ./check $name"
+
+# Adds the row to the table in README.md, in alphabetical order.
+row="| [$name](packages/$name) | ${about%.} | @$user |"
+ROW=$row NAME=$name awk '
+    /^\| \[[a-z0-9_]+\]\(packages\// {
+        seen = 1; split($0, p, /[][]/)
+        if (!done && p[2] > ENVIRON["NAME"]) { print ENVIRON["ROW"]; done = 1 }
+    }
+    seen && !done && !/^\|/ { print ENVIRON["ROW"]; done = 1 }
+    { print }
+' README.md > README.md.new && mv README.md.new README.md
+
+cat <<EOF
+Created $dir and added it to README.md.
+
+  1. Write your functions in $dir/$name.blood
+  2. Write tests in $dir/${name}_tests.blood
+  3. Finish $dir/README.md
+  4. Run ./check $name
+EOF

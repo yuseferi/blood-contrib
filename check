@@ -1,30 +1,50 @@
 #!/bin/sh
 # Runs what CI runs: ./check for everything, ./check NAME for one package.
+# Every problem is printed as FILE: what to do.
 set -eu
 cd "$(dirname "$0")"
 bad=0
 say() { echo "$1" >&2; bad=1; }
 only=${1:-}
-if [ -n "$only" ] && [ ! -d "packages/$only" ]; then echo "There is no packages/$only" >&2; exit 2; fi
+only=${only#packages/}; only=${only%/}
+case "$only" in -h|--help) echo 'usage: ./check [NAME]'; exit 0 ;; esac
+if [ -n "$only" ] && [ ! -d "packages/$only" ]; then
+    echo "There is no packages/$only. There is: $(ls packages | tr '\n' ' ')" >&2
+    exit 2
+fi
+
+want=$(sed -n 's/^ *toolchain: "\(.*\)"/\1/p' workspace.blood)
+if ! command -v blood >/dev/null; then
+    echo "Blood is not installed, or not on your PATH. See https://github.com/anomalyco/blood#get-started" >&2
+    exit 2
+fi
+if ! blood --version 2>/dev/null | grep -qF "blood $want "; then
+    echo "This repository needs Blood $want. Run: blood toolchain install $want" >&2
+    exit 2
+fi
+
 for dir in packages/${only:-*}; do
     name=${dir#packages/}
-    [ -f "$dir/README.md" ] || { say "$dir needs a README.md"; continue; }
-    [ -f "$dir/package.blood" ] || { say "$dir needs a package.blood"; continue; }
-    grep -Eq '^Maintainer: @[A-Za-z0-9-]+' "$dir/README.md" || say "$dir/README.md needs a line such as: Maintainer: @your-name"
-    head -1 "$dir/package.blood" | grep -q '^/// ' || say "$dir/package.blood needs to start with /// and what the package does"
-    grep -Eq "^ *name: \"$name\"" "$dir/package.blood" || say "$dir/package.blood needs name: \"$name\", like its folder"
-    grep -Eq '^ *caps:' "$dir/package.blood" || say "$dir/package.blood needs caps, such as caps: [] for no access to the computer"
-    ! grep -Eq '^ *version:' "$dir/package.blood" || say "$dir/package.blood must not have a version: all packages use the tag of this repository"
-    find "$dir" -name '*.blood' -exec grep -Eq '^test "' {} + || say "$dir needs a test"
+    readme=$dir/README.md manifest=$dir/package.blood
+    if [ -f "$readme" ]; then
+        grep -Eq '^Maintainer: @[A-Za-z0-9-]+' "$readme" || say "$readme: add a line such as \"Maintainer: @your-name\""
+        ! grep -q '^TODO' "$readme" || say "$readme: replace the TODO line"
+    else say "$readme: write one, with an example and a line such as \"Maintainer: @your-name\""; fi
+    if [ -f "$manifest" ]; then
+        head -1 "$manifest" | grep -q '^/// ' || say "$manifest: start with a /// line that says what the package does"
+        grep -Eq "^ *name: \"$name\"" "$manifest" || say "$manifest: set name: \"$name\", like the folder"
+        grep -Eq '^ *caps:' "$manifest" || say "$manifest: set caps, such as caps: [] for no access to files or the network"
+        ! grep -Eq '^ *version:' "$manifest" || say "$manifest: remove version, since all packages use the tag of this repository"
+    else say "$manifest: write one, see packages/dockerfile/package.blood"; fi
+    ! grep -rq 'Says hello. Replace this' "$dir" || say "$dir/$name.blood: replace the example function hello"
+    find "$dir" -name '*.blood' -exec grep -Eq '^test "' {} + || say "$dir: add at least one test"
+    grep -qF "| [$name](packages/$name) |" README.md || say "README.md: add a row for $name to the table of packages"
 done
 [ "$bad" = 0 ] || exit 1
-if [ -n "$only" ]; then
-    blood check "packages/$only"
-    blood lint "packages/$only"
-    blood test "packages/$only"
-else
-    blood check
-    blood lint
-    blood test
-fi
+
+[ ! -f package.lock ] || blood pkg fetch
+target=${only:+packages/$only}
+blood check $target
+blood lint $target
+blood test $target
 echo "All good."

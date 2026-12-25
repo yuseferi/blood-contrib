@@ -22,18 +22,44 @@ Blood is pre-alpha and changes often. This repository is tested with Blood 0.0.2
 
 ## Add yours
 
-You need [Blood](https://github.com/anomalyco/blood#get-started) 0.0.23. Fork and clone this repository, then:
+Fork and clone this repository, and [install Blood](https://github.com/anomalyco/blood#get-started) 0.0.23. Then choose how you want to work.
+
+### Write it yourself
 
 ```sh
-./new my_package "What it does." your-github-name   # makes the files, with a test that passes
-./check my_package                                  # runs what CI runs
+./new            # asks three questions, then makes the files, with a test that passes
+./check my_name  # says what is still missing, and runs what CI runs
 ```
 
-Add a row to the table above and open a pull request. It does not have to be finished: a draft is a fine way to ask for help. The few rules are in [CONTRIBUTING.md](CONTRIBUTING.md).
+### Let a coding agent write it
 
-No idea yet? Pick one from [packages people want](https://github.com/yuseferi/blood-contrib/issues?q=is%3Aissue+is%3Aopen+label%3A%22package+wanted%22), or [suggest one](https://github.com/yuseferi/blood-contrib/issues/new/choose).
+Open the repository in Claude Code, Codex, OpenCode or another agent, and change this to what you need:
 
-Would you rather keep your package in your own repository? That works just as well. Publish it on [blood.supply](https://blood.supply/registry/), which anyone can do.
+```text
+Read AGENTS.md, then add a package called ini that reads and writes INI files.
+My GitHub name is YOUR_NAME. Show me the functions you plan before you write them.
+Stop when ./check passes, and tell me what you did not test.
+```
+
+[AGENTS.md](AGENTS.md) has the steps, the rules and the Blood mistakes that agents make most. Read the result before you send it, because you will be asked about it.
+
+### Send it
+
+Open a pull request. It does not have to be finished: a draft is a fine way to ask for help. The few rules are in [CONTRIBUTING.md](CONTRIBUTING.md).
+
+**No idea yet?** Pick one from [packages people want](https://github.com/yuseferi/blood-contrib/issues?q=is%3Aissue+is%3Aopen+label%3A%22package+wanted%22), or [suggest one](https://github.com/yuseferi/blood-contrib/issues/new/choose).
+
+## Packages elsewhere
+
+Your own repository is just as good a home for a package. You can publish it on [blood.supply](https://blood.supply/registry/) and add it here:
+
+| Package | What it does | By |
+|---|---|---|
+| [blood-brotli](https://github.com/arch-fan/blood-brotli) | Compresses with Brotli | @arch-fan |
+| [blood-woff](https://github.com/adonm/blood-woff) | Decodes WOFF and WOFF2 web fonts | @adonm |
+| [jxl.blood](https://github.com/jfalava/jxl.blood) | Reads and writes JPEG XL images | @jfalava |
+
+These are not tested here.
 
 ## License
 
