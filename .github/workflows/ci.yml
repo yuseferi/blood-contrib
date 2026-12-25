@@ -23,6 +23,8 @@ jobs:
           token: ${{ github.token }}
       - run: ./check
       - run: blood build dockerfile_json.main -o dockerfile-json
+      - name: Try ./new
+        run: ./new ci_trial "Tries ./new." someone && blood test packages/ci_trial
   docs:
     runs-on: ubuntu-latest
     steps:
