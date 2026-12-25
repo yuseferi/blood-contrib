@@ -22,7 +22,7 @@ Blood is pre-alpha and changes often. This repository is tested with Blood 0.0.2
 
 ## Add yours
 
-You need [Blood](https://github.com/anomalyco/blood#readme) 0.0.23. Fork and clone this repository, then:
+You need [Blood](https://github.com/anomalyco/blood#get-started) 0.0.23. Fork and clone this repository, then:
 
 ```sh
 ./new my_package "What it does." your-github-name   # makes the files, with a test that passes
