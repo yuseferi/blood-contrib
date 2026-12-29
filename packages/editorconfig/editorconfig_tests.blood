@@ -1,0 +1,176 @@
+namespace editorconfig.tests
+
+priv fn source(path: str, text: str) -> editorconfig.Source {
+    editorconfig.Source { path: path.clone(), file: editorconfig.parse(text) }
+}
+
+/// The settings of `path` for one file in the same folder, as `key=value` parts.
+priv fn found(text: str, path: str) -> str { shown(editorconfig.settings([source(".editorconfig", text)], path)) }
+
+priv fn shown(s: editorconfig.Settings) -> str {
+    let parts: Vec<str> = []
+    for p in s.properties { parts.push("${p.key}=${p.value}") }
+    std.text.join(parts, " ")
+}
+
+priv fn problems(text: str) -> str {
+    let parts: Vec<str> = []
+    for p in editorconfig.parse(text).problems { parts.push("${p.line}: ${p.reason}") }
+    std.text.join(parts, "; ")
+}
+
+priv fn times(part: str, n: u64) -> str {
+    let out = ""
+    for _ in 0..n { out.push(part) }
+    out
+}
+
+test "reads sections, comments and pairs" {
+    let f = editorconfig.parse("; top\nroot = True\n\n[*]\n# note\nIndent_Style = Space\n  my_key =  Two Words ; kept  \n[*.md]\nempty =\na=b=c\n")
+    assert f.root && f.sections.len() == 2 && f.problems.len() == 0
+    assert f.sections[0].glob == "*" && f.sections[0].line == 4
+    assert f.sections[0].properties[0] == editorconfig.Property { key: "indent_style", value: "space", line: 6 }
+    assert f.sections[0].properties[1] == editorconfig.Property { key: "my_key", value: "Two Words ; kept", line: 7 }
+    assert f.sections[1].properties[0].value == "" && f.sections[1].properties[1].value == "b=c"
+}
+
+test "byte order mark, line endings and other letters" {
+    let f = editorconfig.parse("\u{feff}root=true\r\n[中文.txt]\r\nkéy = wört\r\n")
+    assert f.root && f.sections[0].glob == "中文.txt"
+    assert f.sections[0].properties[0] == editorconfig.Property { key: "kéy", value: "wört", line: 3 }
+}
+
+test "root counts only above the first section" {
+    assert !editorconfig.parse("[*]\nroot = true\n").root
+    assert !editorconfig.parse("root = false\n").root
+    // Like any other pair, the last one counts.
+    assert !editorconfig.parse("root = true\nroot = false\n").root
+}
+
+test "empty input" {
+    assert found("", "a.c") == "" && found("\n \n; x\n", "a.c") == ""
+    assert problems("") == ""
+    assert editorconfig.settings([], "a.c").properties.len() == 0
+    assert found("[*]\nk=1\n", "") == ""
+    assert editorconfig.lookups("") == [".editorconfig"]
+}
+
+test "broken lines are skipped and listed" {
+    assert problems("[*]\njunk\nk = 1\n = 2\n") == "2: expected key = value, but there is no =; 4: the key is empty"
+    assert found("[*]\njunk\nk = 1\n", "a") == "k=1"
+    assert problems("indent_size = 2\n") == "1: only root can be set above the first section"
+    assert problems("[") == "1: the section header does not end with ]"
+    assert problems("[]") == "1: the section header is empty"
+}
+
+test "pairs below a broken header are not added to the section before it" {
+    let text = "[*]\na = 1\n[*.c] ; note\nb = 2\n[*.c]\nc = 3\n"
+    assert found(text, "x.c") == "a=1 c=3"
+    assert problems(text) == "3: the section header does not end with ]; 4: the section header above is not valid"
+}
+
+test "long names" {
+    let name = times("a", 1024)
+    assert found("[$name]\n$name = ${times("v", 4096)}\n", name) == "$name=${times("v", 4096)}"
+    let long = times("a", 4097)
+    assert problems("[$long]\n") == "1: the section header is longer than 4096 bytes"
+    assert !editorconfig.matches(long, long)
+}
+
+test "later sections and nearer files win" {
+    let near = source("/p/src/.editorconfig", "[*.c]\nb = near\n")
+    let top = source("/p/.editorconfig", "root=true\n[*]\na = 1\nb = top\n[*.c]\na = 2\n")
+    let above = source("/.editorconfig", "[*]\nz = 9\n")
+    let files = [near, top, above]
+    assert shown(editorconfig.settings(files, "/p/src/x.c")) == "a=2 b=near"
+    assert shown(editorconfig.settings(files, "/p/x.c")) == "a=2 b=top"
+    // /p/.editorconfig does not hold this path, so its root does not stop the search.
+    assert shown(editorconfig.settings(files, "/q/x.c")) == "z=9"
+    assert shown(editorconfig.settings(files, "/pq")) == "z=9"
+}
+
+test "lookups" {
+    assert editorconfig.lookups("/p/src/x.c") == ["/p/src/.editorconfig", "/p/.editorconfig", "/.editorconfig"]
+    assert editorconfig.lookups("src/x.c") == ["src/.editorconfig", ".editorconfig"]
+    assert editorconfig.lookups("C:/p/x.c") == ["C:/p/.editorconfig", "C:/.editorconfig"]
+}
+
+test "a file without a folder does not hold full paths" {
+    let here = [source(".editorconfig", "[*]\nk=1\n")]
+    assert shown(editorconfig.settings(here, "a/b.c")) == "k=1"
+    assert shown(editorconfig.settings(here, "/a/b.c")) == "" && shown(editorconfig.settings(here, "C:/a/b.c")) == ""
+    assert shown(editorconfig.settings([source("C:/.editorconfig", "[a/*]\nk=1\n")], "C:/a/b.c")) == "k=1"
+}
+
+test "indent_size and tab_width fill each other in" {
+    assert found("[*]\nindent_style=tab\n", "a") == "indent_style=tab indent_size=tab"
+    assert found("[*]\nindent_style=tab\ntab_width=2\n", "a") == "indent_style=tab tab_width=2 indent_size=2"
+    assert found("[*]\nindent_size=4\n", "a") == "indent_size=4 tab_width=4"
+    assert found("[*]\nindent_size=4\ntab_width=8\n", "a") == "indent_size=4 tab_width=8"
+    assert found("[*]\nindent_style=space\n", "a") == "indent_style=space"
+    assert found("[*]\nindent_size=tab\n", "a") == "indent_size=tab"
+    assert found("[*]\nindent_size=tab\ntab_width=3\n", "a") == "indent_size=3 tab_width=3"
+    // A value that is empty or unset is still there, so nothing is filled in for it.
+    assert found("[*]\nindent_style=tab\nindent_size=\ntab_width=8\n", "a") == "indent_style=tab indent_size= tab_width=8"
+    assert found("[*]\nindent_size=4\ntab_width=\n", "a") == "indent_size=4 tab_width="
+    assert found("[*]\nindent_size=4\ntab_width=unset\n", "a") == "indent_size=4 tab_width=unset"
+    assert found("[*]\nindent_size=tab\ntab_width=unset\n", "a") == "indent_size=tab tab_width=unset"
+    assert shown(editorconfig.written([source(".editorconfig", "[*]\nindent_size=4\n")], "a")) == "indent_size=4"
+}
+
+test "get and unset" {
+    let s = editorconfig.settings([source(".editorconfig", "[*]\ncharset=UTF-8\nindent_size=4\n[*.md]\nindent_size=unset\n")], "a.md")
+    assert s.get("Charset") == .Some("utf-8")
+    assert s.get("indent_size") == .None && s.get("tab_width") == .None && s.get("nope") == .None
+    assert shown(s) == "charset=utf-8 indent_size=unset tab_width=unset"
+}
+
+test "globs: stars, question marks and folders" {
+    assert editorconfig.matches("*.c", "a/b/x.c") && editorconfig.matches("*", ".hidden")
+    assert !editorconfig.matches("a*e.c", "a/e.c") && editorconfig.matches("a**z.c", "a/m/z.c")
+    assert editorconfig.matches("/*.c", "x.c") && !editorconfig.matches("/*.c", "a/x.c")
+    assert editorconfig.matches("a/*.c", "a/x.c") && !editorconfig.matches("a/*.c", "b/a/x.c")
+    assert editorconfig.matches("d/**/z.c", "d/z.c") && editorconfig.matches("d/**/z.c", "d/a/b/z.c")
+    assert !editorconfig.matches("d/**/z.c", "d/mz.c") && !editorconfig.matches("d/**/z.c", "dz.c")
+    assert editorconfig.matches("?.c", "é.c") && !editorconfig.matches("a?c", "a/c") && !editorconfig.matches("?.c", ".c")
+    assert !editorconfig.matches("a/", "a") && !editorconfig.matches("", "a")
+}
+
+test "globs: sets" {
+    assert editorconfig.matches("[ab].c", "a.c") && !editorconfig.matches("[ab].c", "c.c")
+    assert editorconfig.matches("[!ab].c", "c.c") && !editorconfig.matches("[!ab].c", "a.c")
+    assert editorconfig.matches("[a-c0-9]", "5") && !editorconfig.matches("[a-c]", "-")
+    assert editorconfig.matches("[-a]", "-") && editorconfig.matches("[a-]", "-") && editorconfig.matches("[à-ü]", "é")
+    assert editorconfig.matches("[]a]", "]") && editorconfig.matches("[\\]a]", "]") && editorconfig.matches("[ab]]", "b]")
+    assert editorconfig.matches("a[!b]c", "a/c") && editorconfig.matches("[]a]x[b]", "]xb")
+    // Without an end, or with a / inside, a bracket is a plain character.
+    assert editorconfig.matches("a[b", "a[b") && editorconfig.matches("a[b/]c", "a[b/]c") && editorconfig.matches("[!]", "[!]")
+}
+
+test "globs: braces" {
+    assert editorconfig.matches("*.{js,py}", "x.py") && !editorconfig.matches("*.{js,py}", "x.pyc")
+    assert editorconfig.matches("a{b,,c}", "a") && editorconfig.matches("{a,{b,c}d}", "cd") && !editorconfig.matches("{a,{b,c}d}", "c")
+    assert editorconfig.matches("{*.c,[xy]}", "y") && editorconfig.matches("{a/b,c}", "a/b")
+    assert editorconfig.matches("{one}", "{one}") && !editorconfig.matches("{one}", "one") && editorconfig.matches("{}", "{}")
+    assert editorconfig.matches("{a,b", "{a,b") && editorconfig.matches("a,b}", "a,b}")
+    assert editorconfig.matches("{a\\,b,c}", "a,b") && editorconfig.matches("{a,\\}}", "}")
+}
+
+test "globs: numbers" {
+    assert editorconfig.matches("{3..120}", "3") && editorconfig.matches("{3..120}", "120") && !editorconfig.matches("{3..120}", "121")
+    assert !editorconfig.matches("{3..120}", "05") && !editorconfig.matches("{3..120}", "5a")
+    assert editorconfig.matches("{-3..3}", "-2") && editorconfig.matches("{-3..3}", "0") && !editorconfig.matches("{-3..3}", "-0")
+    assert editorconfig.matches("{9..1}", "4") && editorconfig.matches("v{1..9}0", "v50")
+    assert editorconfig.matches("{0..3}", "0") && !editorconfig.matches("{1..9}", "+5") && editorconfig.matches("{+1..3}", "{+1..3}")
+    assert editorconfig.matches("{a..c}", "{a..c}") && !editorconfig.matches("{a..c}", "b")
+    // Too long to be a number, so these are plain characters.
+    let long = times("9", 30)
+    assert editorconfig.matches("{1..$long}", "{1..$long}") && !editorconfig.matches("{1..9}", long)
+}
+
+test "globs that are slow in other matchers" {
+    assert !editorconfig.matches("${times("*a", 1000)}b", times("a", 2000))
+    assert !editorconfig.matches("${times("{a,", 1300)}b", times("a", 500))
+    assert editorconfig.matches(times("[", 4096), times("[", 4096)) && editorconfig.matches("${times("[", 1000)}/", "${times("[", 1000)}/")
+    assert editorconfig.matches("${times("{a,", 1000)}b${times("}", 1000)}", "b")
+}

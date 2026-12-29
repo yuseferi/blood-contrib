@@ -11,6 +11,7 @@ This is a community project. It is not part of Blood, and the Blood team does no
 | Package | What it does | Maintainer |
 |---|---|---|
 | [dockerfile](packages/dockerfile) | Reads Dockerfiles into their instructions | @yuseferi |
+| [editorconfig](packages/editorconfig) | Reads EditorConfig files and finds the settings for a path | @zakarm |
 | [ini](packages/ini) | Reads and writes INI files, with sections, comments, quoted values and line numbers in errors | @yuseferi |
 
 To use one:

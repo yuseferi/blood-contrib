@@ -1,0 +1,5 @@
+/// Reads EditorConfig files and finds the settings for a path.
+Package {
+    name: "editorconfig"
+    caps: []
+}

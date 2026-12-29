@@ -1,0 +1,302 @@
+namespace editorconfig
+
+/// One step of a compiled glob. `Split` goes on at both places, and `Jump` at one.
+@derive(Copy)
+priv enum Op {
+    Char(std.text.Char)
+    AnyChar
+    NotSlash
+    Set { from: u64, to: u64, negated: bool }
+    Number { low: i64, high: i64 }
+    Split { a: u64, b: u64 }
+    Jump(u64)
+    Done
+}
+
+@derive(Copy)
+priv struct Range { low: std.text.Char, high: std.text.Char }
+
+/// The steps, and the character ranges that `Op.Set` points into.
+priv struct Program { ops: Vec<Op>, ranges: Vec<Range> }
+
+/// What a brace or comma does. Without a partner they are plain characters.
+@derive(Copy)
+priv enum Role { Plain, Open, Comma, Close, Numbers { end: u64, low: i64, high: i64 } }
+
+/// A `{` that is not closed yet, and the commas that belong to it.
+priv struct Brace { open: u64, commas: Vec<u64> }
+
+/// Braces whose steps are being written: the last `Split`, and the jumps to the end.
+priv struct Choice { split: u64, jumps: Vec<u64> }
+
+/// The longest glob that is used, in bytes. The specification asks for at least 1024.
+priv fn max_glob() -> u64 { 4096 }
+
+/// Numbers in `{1..9}` have at most this many digits, so that they fit in an i64.
+priv fn max_digits() -> u64 { 18 }
+
+/// Whether a section glob matches a path. The path is relative to the folder of the `.editorconfig` file, so it does not start with `/`.
+/// The time grows with the length of the glob times the length of the path, for every glob. Globs longer than 4096 bytes match nothing.
+pub fn matches(glob: str, path: str) -> bool {
+    if glob.len() > max_glob() { return false }
+    run(compile(anchored(glob)), std.text.concat("/", path))
+}
+
+/// The glob from the folder down: one without a `/` matches at any depth.
+priv fn anchored(glob: str) -> Vec<std.text.Char> {
+    let start = if !glob.contains("/") { "/**/" } else if glob.starts_with("/") { "" } else { "/" }
+    chars_of(std.text.concat(start, glob))
+}
+
+priv fn chars_of(s: str) -> Vec<std.text.Char> {
+    let out: Vec<std.text.Char> = []
+    for c in s.chars() { out.push(c) }
+    out
+}
+
+/// Where the `]` of the `[` at `open` is, or nothing if it is a plain character: not closed, or with a `/` inside.
+/// `plain` is where the last search without a result stopped. Every `[` before it is plain too, so nothing is searched twice.
+priv fn set_end(p: Vec<std.text.Char>, open: u64, mut plain: u64) -> Option<u64> {
+    if open < plain { return .None }
+    let i = open + 1
+    if i < p.len() && p[i] == '!' { i += 1 }
+    let first = i
+    while i < p.len() {
+        if p[i] == '/' { break }
+        if p[i] == ']' && i > first { return .Some(i) }
+        if p[i] == '\\' {
+            i += 1
+            if i < p.len() && p[i] == '/' { break }
+        }
+        i += 1
+    }
+    plain = i
+    .None
+}
+
+/// Pairs up the braces.
+priv fn roles_of(p: Vec<std.text.Char>) -> Vec<Role> {
+    let roles = Vec.filled<Role>(p.len(), .Plain)
+    let stack: Vec<Brace> = []
+    let plain: u64 = 0
+    let i: u64 = 0
+    while i < p.len() {
+        let c = p[i]
+        if c == '\\' {
+            i += 1
+        } else if c == '[' {
+            i = set_end(p, i, mut plain) ?? i
+        } else if c == '{' {
+            stack.push(Brace { open: i, commas: [] })
+        } else if c == ',' && stack.len() > 0 {
+            let top = stack.len() - 1
+            stack[top].commas.push(i)
+        } else if c == '}' && stack.len() > 0 {
+            let brace = stack.pop() ?? Brace { open: i, commas: [] }
+            if brace.commas.len() > 0 {
+                roles[brace.open] = .Open
+                roles[i] = .Close
+                for at in brace.commas { roles[at] = .Comma }
+            } else if numbers(p, brace.open + 1, i) is .Some((low, high)) {
+                roles[brace.open] = .Numbers { end: i, low, high }
+            }
+        }
+        i += 1
+    }
+    roles
+}
+
+/// Reads `low..high` between two places. The smaller number can be on either side.
+priv fn numbers(p: Vec<std.text.Char>, from: u64, to: u64) -> Option<(i64, i64)> {
+    let .Some((a, i)) = integer(p, from, to) else { return .None }
+    if i + 2 >= to || p[i] != '.' || p[i + 1] != '.' { return .None }
+    let .Some((b, end)) = integer(p, i + 2, to) else { return .None }
+    if end != to { return .None }
+    .Some(if a <= b { (a, b) } else { (b, a) })
+}
+
+/// Reads a whole number, and gives it with the place after it.
+priv fn integer(p: Vec<std.text.Char>, from: u64, to: u64) -> Option<(i64, u64)> {
+    let i = from
+    let minus = i < to && p[i] == '-'
+    if minus { i += 1 }
+    let first = i
+    let n: i64 = 0
+    while i < to && p[i] >= '0' && p[i] <= '9' {
+        if i - first == max_digits() { return .None }
+        n = n * 10 + digit(p[i])
+        i += 1
+    }
+    if i == first { return .None }
+    .Some((if minus { 0 - n } else { n }, i))
+}
+
+priv fn digit(c: std.text.Char) -> i64 { (c - '0').to_i64() }
+
+priv fn compile(p: Vec<std.text.Char>) -> Program {
+    let roles = roles_of(p)
+    let g = Program { ops: [], ranges: [] }
+    let choices: Vec<Choice> = []
+    let plain: u64 = 0
+    let i: u64 = 0
+    while i < p.len() {
+        let c = p[i]
+        let next: u64 = i + 1
+        if c == '\\' && next < p.len() {
+            g.ops.push(.Char(p[next]))
+            next += 1
+        } else if c == '/' && i + 3 < p.len() && p[i + 1] == '*' && p[i + 2] == '*' && p[i + 3] == '/' {
+            // `/**/` is a `/`, or anything between two of them. The second one is read next.
+            let at = g.ops.len()
+            g.ops.push(.Split { a: at + 1, b: at + 5 })
+            g.ops.push(.Char('/'))
+            repeat(mut g, .AnyChar)
+            next = i + 3
+        } else if c == '*' {
+            while next < p.len() && p[next] == '*' { next += 1 }
+            repeat(mut g, if next - i > 1 { .AnyChar } else { .NotSlash })
+        } else if c == '?' {
+            g.ops.push(.NotSlash)
+        } else if c == '[' {
+            if set_end(p, i, mut plain) is .Some(end) {
+                add_set(mut g, p, i + 1, end)
+                next = end + 1
+            } else {
+                g.ops.push(.Char(c))
+            }
+        } else {
+            match roles[i] {
+                .Plain => g.ops.push(.Char(c))
+                .Open => {
+                    choices.push(Choice { split: g.ops.len(), jumps: [] })
+                    g.ops.push(.Done)
+                }
+                .Comma => {
+                    let top = choices.len() - 1
+                    choices[top].jumps.push(g.ops.len())
+                    g.ops.push(.Done)
+                    let at = g.ops.len()
+                    g.ops[choices[top].split] = .Split { a: choices[top].split + 1, b: at }
+                    choices[top].split = at
+                    g.ops.push(.Done)
+                }
+                .Close => {
+                    let done = choices.pop() ?? Choice { split: 0, jumps: [] }
+                    g.ops[done.split] = .Jump(done.split + 1)
+                    for at in done.jumps { g.ops[at] = .Jump(g.ops.len()) }
+                }
+                .Numbers { end, low, high } => {
+                    g.ops.push(.Number { low, high })
+                    next = end + 1
+                }
+            }
+        }
+        i = next
+    }
+    g.ops.push(.Done)
+    g
+}
+
+/// Adds `op` any number of times: three steps.
+priv fn repeat(mut g: Program, op: Op) {
+    let at = g.ops.len()
+    g.ops.push(.Split { a: at + 1, b: at + 3 })
+    g.ops.push(op)
+    g.ops.push(.Jump(at))
+}
+
+/// Adds the set between two places, without its brackets.
+priv fn add_set(mut g: Program, p: Vec<std.text.Char>, from: u64, to: u64) {
+    let i = from
+    let negated = p[i] == '!'
+    if negated { i += 1 }
+    let first = g.ranges.len()
+    while i < to {
+        if p[i] == '\\' && i + 1 < to { i += 1 }
+        let low = p[i]
+        let high = low
+        if i + 2 < to && p[i + 1] == '-' {
+            i += 2
+            if p[i] == '\\' && i + 1 < to { i += 1 }
+            high = p[i]
+        }
+        g.ranges.push(Range { low, high })
+        i += 1
+    }
+    g.ops.push(.Set { from: first, to: g.ranges.len(), negated })
+}
+
+/// Follows all the ways through the program at the same time, one character after the other.
+priv fn run(g: Program, path: str) -> bool {
+    let text = chars_of(path)
+    let size = g.ops.len()
+    // A number can take a sign and 18 digits in one step, so that many places ahead are kept, in a ring.
+    let ring = max_digits() + 2
+    let seen = Vec.filled<bool>(ring * size, false)
+    let todo = Vec.filled<Vec<u64>>(ring, [])
+    todo[0].push(0)
+    seen[0] = true
+    let furthest: u64 = 0
+    let at: u64 = 0
+    while at <= furthest {
+        let slot = at % ring
+        let k: u64 = 0
+        while k < todo[slot].len() {
+            let pc = todo[slot][k]
+            k += 1
+            // How many characters this step takes, if it fits.
+            let step: u64 = 0
+            match g.ops[pc] {
+                .Done => { if pc + 1 == size && at == text.len() { return true } }
+                .Jump(to) => visit(mut todo, mut seen, slot, slot * size, to)
+                .Split { a, b } => {
+                    visit(mut todo, mut seen, slot, slot * size, a)
+                    visit(mut todo, mut seen, slot, slot * size, b)
+                }
+                .Char(c) => { if at < text.len() && text[at] == c { step = 1 } }
+                .AnyChar => { if at < text.len() { step = 1 } }
+                .NotSlash => { if at < text.len() && text[at] != '/' { step = 1 } }
+                .Set { from, to, negated } => {
+                    if at < text.len() && in_set(g.ranges, from, to, text[at]) != negated { step = 1 }
+                }
+                .Number { low, high } => {
+                    let minus = at < text.len() && text[at] == '-'
+                    let first = if minus { at + 1 } else { at }
+                    let i = first
+                    let n: i64 = 0
+                    while i < text.len() && i - first < max_digits() && text[i] >= '0' && text[i] <= '9' {
+                        n = n * 10 + digit(text[i])
+                        i += 1
+                        let value = if minus { 0 - n } else { n }
+                        if value >= low && value <= high && !(minus && n == 0) {
+                            visit(mut todo, mut seen, i % ring, (i % ring) * size, pc + 1)
+                            furthest = std.num.max(furthest, i)
+                        }
+                        // 0 is a number, but 01 is not written that way.
+                        if n == 0 { break }
+                    }
+                }
+            }
+            if step == 1 {
+                visit(mut todo, mut seen, (at + 1) % ring, ((at + 1) % ring) * size, pc + 1)
+                furthest = std.num.max(furthest, at + 1)
+            }
+        }
+        for pc in todo[slot] { seen[slot * size + pc] = false }
+        todo[slot].clear()
+        at += 1
+    }
+    false
+}
+
+priv fn visit(mut todo: Vec<Vec<u64>>, mut seen: Vec<bool>, slot: u64, base: u64, pc: u64) {
+    if !seen[base + pc] {
+        seen[base + pc] = true
+        todo[slot].push(pc)
+    }
+}
+
+priv fn in_set(ranges: Vec<Range>, from: u64, to: u64, c: std.text.Char) -> bool {
+    for i in from..to { if c >= ranges[i].low && c <= ranges[i].high { return true } }
+    false
+}

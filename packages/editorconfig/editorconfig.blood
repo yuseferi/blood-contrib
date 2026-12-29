@@ -1,0 +1,207 @@
+namespace editorconfig
+
+/// A `key = value` pair and its line, which is 0 for a pair that `settings` filled in. The key is in lower case.
+@derive(Eq, Show)
+pub struct Property { pub key: str, pub value: str, pub line: u64 }
+
+/// A `[glob]` header and the pairs below it.
+@derive(Eq, Show)
+pub struct Section { pub glob: str, pub line: u64, pub properties: Vec<Property> }
+
+/// A line that was skipped, and why.
+@derive(Eq, Show)
+pub struct Problem { pub line: u64, pub reason: str }
+
+/// One `.editorconfig` file. With `root`, files in the folders above it do not count.
+@derive(Eq, Show)
+pub struct File { pub root: bool, pub sections: Vec<Section>, pub problems: Vec<Problem> }
+
+/// A file together with the path it was read from. Its globs count from the folder in that path.
+@derive(Eq, Show)
+pub struct Source { pub path: str, pub file: File }
+
+/// The settings for one path. A setting that was turned off is in `properties` with the value `unset`.
+@derive(Eq, Show)
+pub struct Settings { pub properties: Vec<Property> }
+
+/// Reads the text of an `.editorconfig` file. This never fails: lines that are not valid are skipped and listed in `problems`.
+pub fn parse(src: str) -> File {
+    let file = File { root: false, sections: [], problems: [] }
+    let body = if src.starts_with("\u{feff}") { src[3..].clone() } else { src.clone() }
+    let at: u64 = 0
+    // After a broken header, the pairs below it belong to no section and are dropped.
+    let lost = false
+    for raw in body.split("\n") {
+        at += 1
+        let l = trim(raw)
+        if l == "" || l.byte(0) == 35 || l.byte(0) == 59 { continue }
+        if l.byte(0) == 91 {
+            lost = true
+            if l.len() < 2 || l.byte(l.len() - 1) != 93 {
+                file.problems.push(Problem { line: at, reason: "the section header does not end with ]" })
+                continue
+            }
+            let glob = l[1..l.len() - 1].clone()
+            if glob == "" {
+                file.problems.push(Problem { line: at, reason: "the section header is empty" })
+                continue
+            }
+            if glob.len() > max_glob() {
+                file.problems.push(Problem { line: at, reason: "the section header is longer than 4096 bytes" })
+                continue
+            }
+            lost = false
+            file.sections.push(Section { glob, line: at, properties: [] })
+            continue
+        }
+        let eq = l.find("=") ?? l.len()
+        if eq == l.len() {
+            file.problems.push(Problem { line: at, reason: "expected key = value, but there is no =" })
+            continue
+        }
+        let key = lower(trim(l[..eq]))
+        if key == "" {
+            file.problems.push(Problem { line: at, reason: "the key is empty" })
+            continue
+        }
+        let value = trim(l[eq + 1..])
+        if lost {
+            file.problems.push(Problem { line: at, reason: "the section header above is not valid" })
+        } else if file.sections.len() > 0 {
+            let last = file.sections.len() - 1
+            if has_fixed_values(key) { value = lower(value) }
+            file.sections[last].properties.push(Property { key, value, line: at })
+        } else if key == "root" {
+            file.root = lower(value) == "true"
+        } else {
+            file.problems.push(Problem { line: at, reason: "only root can be set above the first section" })
+        }
+    }
+    file
+}
+
+/// The places to look for `.editorconfig` files for `path`, nearest first. `path` uses `/` and has no `.` or `..` parts.
+/// It should be a full path, such as `/a/b.c` or `C:/a/b.c`: for `a/b.c`, folders above the current one are not in the list.
+/// You can stop after the first file that has `root`.
+pub fn lookups(path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i = path.len()
+    while i > 0 {
+        i -= 1
+        if path.byte(i) == 47 { out.push("${path[..i + 1]}.editorconfig") }
+    }
+    if !is_full(path) { out.push(".editorconfig") }
+    out
+}
+
+/// The settings for `path`, from files ordered nearest first, as `lookups` gives them.
+/// Files after the first one with `root` are not used, nor are files whose folder does not hold `path`.
+/// Fills in `indent_size` and `tab_width` from each other and from `indent_style`, as the specification says.
+pub fn settings(files: [Source], path: str) -> Settings {
+    let s = written(files, path)
+    if value_of(s, "indent_size") is .None && value_of(s, "indent_style") == .Some("tab") { put(mut s, "indent_size", "tab") }
+    let .Some(size) = value_of(s, "indent_size") else { return s }
+    if value_of(s, "tab_width") is .Some(width) {
+        if size == "tab" && width != "unset" { put(mut s, "indent_size", width) }
+    } else if size != "tab" {
+        put(mut s, "tab_width", size)
+    }
+    s
+}
+
+/// Like `settings`, but only with what the files say, and nothing filled in.
+pub fn written(files: [Source], path: str) -> Settings {
+    let used: u64 = 0
+    while used < files.len() {
+        used += 1
+        if files[used - 1].file.root && inside(files[used - 1].path, path) is .Some(_) { break }
+    }
+    let s = Settings { properties: [] }
+    let index = Map.new<str, u64>()
+    while used > 0 {
+        used -= 1
+        let .Some(rest) = inside(files[used].path, path) else { continue }
+        for section in files[used].file.sections {
+            if !matches(section.glob, rest) { continue }
+            for p in section.properties {
+                if index.lookup(p.key) is .Some(at) {
+                    s.properties[at] = p.clone()
+                } else {
+                    index.insert(p.key.clone(), s.properties.len())
+                    s.properties.push(p.clone())
+                }
+            }
+        }
+    }
+    s
+}
+
+/// The value of a setting, or nothing if it is missing or was turned off with `unset`. The case of `key` does not matter.
+pub fn Settings.get(s: Settings, key: str) -> Option<str> {
+    let k = lower(key)
+    for p in s.properties {
+        if p.key == k { return if lower(p.value) == "unset" { .None } else { .Some(p.value.clone()) } }
+    }
+    .None
+}
+
+/// The part of `path` below the folder of `source`, or nothing if it is somewhere else.
+priv fn inside(source: str, path: str) -> Option<str> {
+    let end = source.len()
+    while end > 0 && source.byte(end - 1) != 47 { end -= 1 }
+    if end == 0 && is_full(path) { return .None }
+    if path.len() > end && path.starts_with(source[..end]) { .Some(path[end..].clone()) } else { .None }
+}
+
+/// Whether a path starts at the top: `/a` or `C:/a`.
+priv fn is_full(path: str) -> bool { path.starts_with("/") || (path.len() > 2 && path.byte(1) == 58 && path.byte(2) == 47) }
+
+priv fn value_of(s: Settings, key: str) -> Option<str> {
+    for p in s.properties { if p.key == key { return .Some(p.value.clone()) } }
+    .None
+}
+
+priv fn put(mut s: Settings, key: str, value: str) {
+    for p in mut s.properties {
+        if p.key == key {
+            p.value = value.clone()
+            return
+        }
+    }
+    s.properties.push(Property { key: key.clone(), value: value.clone(), line: 0 })
+}
+
+/// Settings whose values are a fixed list of words or a number, so that their case does not matter.
+priv fn has_fixed_values(key: str) -> bool {
+    key == "indent_style" || key == "indent_size" || key == "tab_width" || key == "end_of_line" || key == "charset" || key == "trim_trailing_whitespace" || key == "insert_final_newline"
+}
+
+priv fn is_blank(b: u8) -> bool { b == 32 || (b >= 9 && b <= 13) }
+
+/// Without the ASCII blanks at both ends.
+priv fn trim(s: str) -> str {
+    let from: u64 = 0
+    let to = s.len()
+    while from < to && is_blank(s.byte(from)) { from += 1 }
+    while to > from && is_blank(s.byte(to - 1)) { to -= 1 }
+    s[from..to].clone()
+}
+
+/// With the ASCII letters in lower case.
+priv fn lower(s: str) -> str {
+    let out = ""
+    let run: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b >= 65 && b <= 90 {
+            out.push(s[run..i])
+            let at = (b - 65).to_u64()
+            out.push("abcdefghijklmnopqrstuvwxyz"[at..at + 1])
+            run = i + 1
+        }
+        i += 1
+    }
+    out.push(s[run..])
+    out
+}
