@@ -1,5 +1,7 @@
 # blood-contrib
 
+[![BloodPkg](https://bloodpkg.org/badge/yuseferi/blood-contrib.svg)](https://bloodpkg.org/pkg/yuseferi/blood-contrib/)
+
 Community packages for [Blood](https://github.com/anomalyco/blood). Pull requests are welcome.
 
 Blood itself does not take outside pull requests. If you wrote something useful for it, or want to, it can live here with tests, CI and releases already set up.
