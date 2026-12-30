@@ -282,20 +282,20 @@ priv fn allow_wild(chars: [u32], idx: u64, lit_sep: bool, match_dot: bool) -> bo
     true
 }
 
+/// Swaps the case of an ASCII letter; other characters are unchanged.
+priv fn swap_ascii_case(c: u32) -> u32 {
+    if c >= 65 && c <= 90 { c + 32 }
+    else if c >= 97 && c <= 122 { c - 32 }
+    else { c }
+}
+
+/// A range matches when the character itself falls in it, or (case-insensitively)
+/// its ASCII case-swapped counterpart does. Range endpoints are never folded, so
+/// punctuation around 'Z'..'a' keeps its place (e.g. `[0-Z]` never matches `_`).
 priv fn match_class(ch: u32, items: [CharRange], negated: bool, cs: bool) -> bool {
-    let target = if cs { ch } else { lower_ascii(ch) }
+    let alt = if cs { ch } else { swap_ascii_case(ch) }
     let hit = for r in items {
-        if cs {
-            if target >= r.lo && target <= r.hi { break true }
-        } else {
-            let lo = lower_ascii(r.lo)
-            let hi = lower_ascii(r.hi)
-            if target >= lo && target <= hi { break true }
-            // Handle ASCII ranges spanning across 'Z'..'a' (e.g., [Y-b])
-            if r.lo <= 90 && r.hi >= 97 && ((target >= lower_ascii(r.lo) && target <= 122) || (target >= 97 && target <= lower_ascii(r.hi))) {
-                break true
-            }
-        }
+        if (ch >= r.lo && ch <= r.hi) || (alt >= r.lo && alt <= r.hi) { break true }
     } else {
         false
     }

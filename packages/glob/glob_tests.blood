@@ -61,6 +61,34 @@ test "options: case sensitivity, literal separator, leading dot" {
     assert (glob.matches_with("src/**/*.blood", "src/app/a.blood", no_dot)?)
 }
 
+test "case-insensitive ranges preserve punctuation and ASCII case folding" {
+    let ci = glob.Options { case_sensitive: false, ..glob.default_options() }
+    let cs = glob.default_options()
+
+    // '_' sits after 'Z' and before 'a' in ASCII; folding must not move the endpoints.
+    assert !(glob.matches("[0-Z]", "_")?)
+    assert !(glob.matches_with("[0-Z]", "_", ci)?)
+    assert (glob.matches("[A-z]", "_")?)
+    assert (glob.matches_with("[A-z]", "_", ci)?)
+
+    // Only ASCII letters fold: 'a' matches [0-Z] via 'A', and 'A' matches [a-z] via 'a'.
+    assert !(glob.matches("[0-Z]", "a")?)
+    assert (glob.matches_with("[0-Z]", "a", ci)?)
+    assert (glob.matches_with("[0-Z]", "A", ci)?)
+    assert !(glob.matches("[a-z]", "A")?)
+    assert (glob.matches_with("[a-z]", "A", ci)?)
+
+    // A range spanning 'Z'..'a' keeps its punctuation in both modes.
+    for opts in [cs, ci] {
+        assert (glob.matches_with("[Y-b]", "_", opts)?)
+        assert (glob.matches_with("[Y-b]", "[", opts)?)
+        assert (glob.matches_with("[Y-b]", "a", opts)?)
+    }
+    // In case-insensitive mode 'A' also matches via its lowercase 'a' in the range.
+    assert !(glob.matches_with("[Y-b]", "A", cs)?)
+    assert (glob.matches_with("[Y-b]", "A", ci)?)
+}
+
 test "worst-case repeated wildcards finish without exponential backtracking" {
     let pat = glob.compile("a*a*a*a*a*a*a*a*a*a*b")?
     let text = std.text.repeat("a", 100)

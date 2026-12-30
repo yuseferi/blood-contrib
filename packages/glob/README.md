@@ -32,7 +32,7 @@ assert (glob.matches("[a-z][0-9].txt", "k7.txt")?)
 - `*` matches zero or more characters (excluding `/` when `literal_separator` is `true`, and excluding a leading `.` at the start of a path segment when `match_leading_dot` is `false`).
 - `?` matches exactly one character under the same separator and leading-dot rules.
 - `**` standing as a full path segment matches zero or more segments (`**/`, `/**`, `/**/`, `**`). For example, `src/**/test.blood` matches `src/test.blood` and `src/a/b/test.blood`; `src/**` matches `src`, `src/`, and `src/a/b.blood`, but not `src2/a.blood`.
-- `[...]` matches one character from a list or inclusive range (`[a-z]`, `[!0-9]`, `[^a-c]`). A leading `]` (`[]a]`) or trailing `-` (`[a-]`) is literal. Backslash escapes characters both outside and inside classes.
+- `[...]` matches one character from a list or inclusive range (`[a-z]`, `[!0-9]`, `[^a-c]`). A leading `]` (`[]a]`) or trailing `-` (`[a-]`) is literal. Backslash escapes characters both outside and inside classes. In case-insensitive mode, range endpoints stay as written and a character matches if either it or its ASCII case-swapped counterpart falls in the range, so punctuation near `Z`..`a` (such as `_` in `[0-Z]` or `[A-z]`) keeps its place.
 - Patterns and paths are walked by Unicode scalar value (`std.text.chars`), so multi-byte UTF-8 characters are matched as single characters and never sliced mid-character.
 - Empty `[]`, unclosed `[`, reversed range `[z-a]`, and trailing `\` return `Error`.
 
