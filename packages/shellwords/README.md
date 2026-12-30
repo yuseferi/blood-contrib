@@ -5,7 +5,7 @@ Splits POSIX shell command lines into words and quotes words for shell commands.
 Maintainer: @PriyanujBora
 
 ```sh
-blood pkg add github:yuseferi/blood-contrib --path packages/shellwords
+blood pkg add github:yuseferi/blood-contrib@v0.3.0 --path packages/shellwords
 ```
 
 ```blood

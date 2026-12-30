@@ -5,7 +5,7 @@ Encodes, decodes, compares, and monotonically increments 128-bit ULIDs using Cro
 Maintainer: @PriyanujBora
 
 ```sh
-blood pkg add github:yuseferi/blood-contrib --path packages/ulid
+blood pkg add github:yuseferi/blood-contrib@v0.3.0 --path packages/ulid
 ```
 
 ```blood

@@ -5,7 +5,7 @@ Encodes, decodes, and verifies STUN messages (RFC 8489) for IPv4 and IPv6.
 Maintainer: @PriyanujBora
 
 ```sh
-blood pkg add github:yuseferi/blood-contrib --path packages/stun
+blood pkg add github:yuseferi/blood-contrib@v0.3.0 --path packages/stun
 ```
 
 ```blood

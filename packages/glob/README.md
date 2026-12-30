@@ -5,7 +5,7 @@ Matches file paths against glob patterns (`*`, `**`, `?`, `[a-z]`, `\`) using a 
 Maintainer: @PriyanujBora
 
 ```sh
-blood pkg add github:yuseferi/blood-contrib --path packages/glob
+blood pkg add github:yuseferi/blood-contrib@v0.3.0 --path packages/glob
 ```
 
 ```blood

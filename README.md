@@ -24,7 +24,7 @@ This is a community project. It is not part of Blood, and the Blood team does no
 To use one:
 
 ```sh
-blood pkg add github:yuseferi/blood-contrib@v0.2.0 --path packages/dockerfile
+blood pkg add github:yuseferi/blood-contrib@v0.3.0 --path packages/dockerfile
 ```
 
 Blood is pre-alpha and changes often. This repository is tested with Blood 0.0.23.

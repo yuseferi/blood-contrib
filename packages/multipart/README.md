@@ -5,7 +5,7 @@ Reads and writes `multipart/form-data` bodies (RFC 7578) with size and part limi
 Maintainer: @PriyanujBora
 
 ```sh
-blood pkg add github:yuseferi/blood-contrib --path packages/multipart
+blood pkg add github:yuseferi/blood-contrib@v0.3.0 --path packages/multipart
 ```
 
 ```blood

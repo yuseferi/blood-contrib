@@ -5,7 +5,7 @@ Reads and writes INI files, with sections, comments, quoted values and line numb
 Maintainer: @yuseferi
 
 ```sh
-blood pkg add github:yuseferi/blood-contrib@v0.2.0 --path packages/ini
+blood pkg add github:yuseferi/blood-contrib@v0.3.0 --path packages/ini
 ```
 
 ```blood
