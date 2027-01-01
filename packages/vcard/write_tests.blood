@@ -1,0 +1,75 @@
+namespace vcard.tests
+
+test "write a card from scratch and round-trip escaped text and component lists" {
+    let fields: Vec<Vec<str>> = [["Lee, Tan"], ["Kai"], ["A\\", "B;C"], [""], ["Jr."]]
+    let note = "1,2;3:4\\n\r\n雪\r5"
+    let card = vcard.Card { properties: [
+        vcard.Property { group: "", name: "fn", params: [], value: "Kai" },
+        vcard.Property { group: "", name: "N", params: [], value: vcard.join_components(fields) },
+        vcard.Property { group: "", name: "NOTE", params: [], value: vcard.escape(note) },
+    ] }
+    let wire = vcard.write(card)?
+    assert wire.contains("\r\nFN:Kai\r\nN:Lee\\, Tan;Kai;A\\\\,B\\;C;;Jr.\r\n")
+    assert wire.contains("NOTE:1\\,2\\;3:4\\\\n\\n雪\\n5\r\n")
+    let again = vcard.parse(wire)?
+    assert (again.properties[1].components()?) == fields
+    assert (again.properties[2].text()?) == "1,2;3:4\\n\n雪\n5"
+    assert (vcard.write(again)?) == wire
+}
+
+test "75 octets include the continuation space and preserve UTF-8" {
+    let card = vcard.parse("BEGIN:VCARD\nVERSION:4.0\nFN:X\nEND:VCARD")?
+    let prefix = std.text.repeat("x", 72)
+    card.properties[0].value = prefix.clone()
+    assert (vcard.write(card)?).contains("FN:$prefix\r\nEND:")
+    let more = std.text.repeat("🌅", 58)
+    let value = "${prefix[..71]}é$more"
+    card.properties[0].value = value.clone()
+    let wire = vcard.write(card)?
+    assert wire.contains("${prefix[..71]}\r\n é")
+    for line in wire.split("\r\n") { assert line.len() <= 75 }
+    let back = vcard.parse(wire)?
+    assert back.properties[0].value == value
+    assert (vcard.write(back)?) == wire
+}
+
+test "parameter quoting and caret escaping do not create new properties" {
+    let card = vcard.parse("BEGIN:VCARD\nVERSION:4.0\nFN:A\nX-Q;P=1;P=;Q=^雪^:x\nEND:VCARD")?
+    card.properties[1].params[0].values = ["a;b:c,d", "\"Q\"\nFN:B", "^n"]
+    let wire = vcard.write(card)?
+    assert wire.contains(";P=\"a;b:c,d\",\"^'Q^'^nFN:B\",^^n;P=;Q=^^雪^^:x")
+    assert (vcard.parse(wire)?) == card
+}
+
+test "refuse raw controls, malformed parameters and injected delimiters on output" {
+    assert (try vcard.write(vcard.Card { properties: [] })) is .Err(_)
+    let card = vcard.parse("BEGIN:VCARD\nVERSION:4.0\nFN:A\nitem.X;P=Y:v\nEND:VCARD")?
+    for bad in ["x\r\nFN:y", "x\r", "a\nb", "x\u{0}", "x\u{7f}"] {
+        card.properties[1].value = bad.clone()
+        assert (try vcard.write(card)) is .Err(_)
+    }
+    card.properties[1].value = "ok"
+    for bad in ["", "BEGin", "end", "version", "A.B", "x:y", "É", "N", "ADR"] {
+        card.properties[1].name = bad.clone()
+        assert (try vcard.write(card)) is .Err(_)
+    }
+    card.properties[1].name = "X"
+    card.properties[1].group = "group.2"
+    assert (try vcard.write(card)) is .Err(_)
+    card.properties[1].group = ""
+    card.properties[1].params[0].name = "X;Q"
+    assert (try vcard.write(card)) is .Err(_)
+    card.properties[1].params[0].name = "TYPE"
+    card.properties[1].params[0].values = ["a,b"]
+    assert (try vcard.write(card)) is .Err(_)
+    card.properties[1].params[0].values = []
+    assert (try vcard.write(card)) is .Err(_)
+}
+
+test "reject malformed tokens, quotes, escape sequences and empty continuations" {
+    let head = "BEGIN:VCARD\nVERSION:4.0\nFN:Kai\n"
+    for bad in ["", "item.:x", "a.b.c:x", "é.X:bad", "X;=a:b", "X;P", "X;P=\"v\"x:t", "X;P=v\":t", "X;P=\"x:t", "EMAIL;TYPE=:a", "EMAIL;TYPE=home,:a", "FN:bad,comma", "NOTE:\\é", "N:a;b;c;d;e;f", "X:a\n ", "X:a\n\t"] {
+        let .Err(e) = try vcard.parse("$head$bad\nEND:VCARD") else { assert false; return }
+        assert e.line == 4
+    }
+}

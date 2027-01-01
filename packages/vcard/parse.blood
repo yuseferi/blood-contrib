@@ -1,0 +1,168 @@
+namespace vcard
+
+@derive(Copy)
+priv struct Cursor { pos: u64, line: u64 }
+
+/// Read exactly one card, rejecting trailing content. Accepts UTF-8 bytes or a string.
+pub fn parse(src: [u8]) -> Card fails { Error } {
+    let cursor = start_of(src)
+    let card = read_card(src, mut cursor)?
+    if cursor.pos != src.len() { fail Error { line: cursor.line, reason: "text after END:VCARD" } }
+    card
+}
+
+/// Read one or more adjacent vCards in file order. An error rejects the entire file.
+pub fn parse_all(src: [u8]) -> Vec<Card> fails { Error } {
+    let cursor = start_of(src)
+    let cards: Vec<Card> = [read_card(src, mut cursor)?]
+    while cursor.pos < src.len() { cards.push(read_card(src, mut cursor)?) }
+    cards
+}
+
+priv fn start_of(src: [u8]) -> Cursor {
+    let bom = src.len() >= 3 && src[0] == 239 && src[1] == 187 && src[2] == 191
+    Cursor { pos: if bom { 3 } else { 0 }, line: 1 }
+}
+
+priv fn read_card(src: [u8], mut cursor: Cursor) -> Card fails { Error } {
+    for expected in ["BEGIN:VCARD", "VERSION:4.0"] {
+        let line = cursor.line
+        if cursor.pos == src.len() || !std.text.eq_ignore_ascii_case(unfold(src, mut cursor)?, expected) {
+            fail Error { line, reason: "expected $expected" }
+        }
+    }
+    let properties: Vec<Property> = []
+    let has_fn = false
+    while cursor.pos < src.len() {
+        let line = cursor.line
+        let s = unfold(src, mut cursor)?
+        if std.text.eq_ignore_ascii_case(s, "END:VCARD") {
+            if !has_fn { fail Error { line, reason: "missing FN" } }
+            return Card { properties }
+        }
+        let p = read_property(s, line)?
+        if p.name == "FN" { has_fn = true }
+        properties.push(p)
+    }
+    fail Error { line: cursor.line, reason: "missing END:VCARD" }
+}
+
+// A sender can split a UTF-8 sequence. Remove each fold before decoding bytes.
+priv fn unfold(src: [u8], mut cursor: Cursor) -> str fails { Error } {
+    let line = cursor.line
+    let buf = std.bytes.Bytes.new()
+    if src[cursor.pos] == ' ' || src[cursor.pos] == '\t' {
+        fail Error { line, reason: "unexpected continuation" }
+    }
+    while true {
+        let lf = std.bytes.find_byte(src, cursor.pos, src.len(), '\n')
+        let end = lf
+        if lf < src.len() && end > cursor.pos && src[end - 1] == '\r' { end -= 1 }
+        if end == cursor.pos { fail Error { line, reason: "empty physical line" } }
+        buf.push_bytes(src[cursor.pos..end])
+        cursor.line += 1
+        cursor.pos = if lf < src.len() { lf + 1 } else { lf }
+        if cursor.pos == src.len() || (src[cursor.pos] != ' ' && src[cursor.pos] != '\t') { break }
+        cursor.pos += 1
+    }
+    let .Ok(s) = try std.bytes.Bytes.into_str(move buf) else { fail Error { line, reason: "invalid UTF-8" } }
+    if !printable(s) { fail Error { line, reason: "control character in content line" } }
+    s
+}
+
+priv fn printable(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if (b < 32 && b != 9) || b == 127 { return false }
+    }
+    true
+}
+
+priv fn token_end(s: str, start: u64) -> u64 {
+    let i = start
+    while i < s.len() {
+        let b = s.byte(i)
+        if !std.text.is_ascii_alpha(b) && !std.text.is_ascii_digit(b) && b != '-' { break }
+        i += 1
+    }
+    i
+}
+
+priv fn token(s: str) -> bool { s != "" && token_end(s, 0) == s.len() }
+
+priv fn read_property(s: str, line: u64) -> Property fails { Error } {
+    let i = token_end(s, 0)
+    let start: u64 = 0
+    let group = ""
+    if i > 0 && i < s.len() && s.byte(i) == '.' {
+        group = s[..i].clone()
+        start = i + 1
+        i = token_end(s, start)
+    }
+    if start == i { fail Error { line, reason: "expected property name" } }
+    let name = std.text.ascii_upper_str(s[start..i].clone())
+    let params: Vec<Parameter> = []
+    while i < s.len() && s.byte(i) == ';' {
+        let from = i + 1
+        i = token_end(s, from)
+        if i == from || i == s.len() || s.byte(i) != '=' {
+            fail Error { line, reason: "expected parameter name and =" }
+        }
+        let key = std.text.ascii_upper_str(s[from..i].clone())
+        let values = read_values(s, mut i, key, line)?
+        params.push(Parameter { name: key, values })
+    }
+    if i == s.len() || s.byte(i) != ':' { fail Error { line, reason: "expected : before value" } }
+    let value = s[i + 1..].clone()
+    check_value(name, value, line)?
+    Property { group, name, params, value }
+}
+
+// `i` enters on '='. Commas outside quotes start a new value. The TYPE
+// examples in RFC 6350 section 6.4.1 also quote an entire list of tokens.
+priv fn read_values(s: str, mut i: u64, key: str, line: u64) -> Vec<str> fails { Error } {
+    let values: Vec<str> = []
+    while true {
+        i += 1
+        let quoted = i < s.len() && s.byte(i) == '"'
+        if quoted { i += 1 }
+        let start = i
+        while i < s.len() {
+            let b = s.byte(i)
+            if b == '"' || (!quoted && (b == ',' || b == ';' || b == ':')) { break }
+            i += 1
+        }
+        let raw = s[start..i].clone()
+        if quoted {
+            if i == s.len() { fail Error { line, reason: "unclosed parameter quote" } }
+            i += 1
+        }
+        if key == "TYPE" {
+            for item in raw.split(",") {
+                if !token(item) { fail Error { line, reason: "expected TYPE token" } }
+                values.push(item.clone())
+            }
+        } else { values.push(decode_param(raw)) }
+        if i == s.len() || s.byte(i) != ',' { break }
+    }
+    values
+}
+
+// RFC 6868: decode once (^^n means a literal ^n); leave unknown pairs alone.
+priv fn decode_param(s: str) -> str {
+    let out = ""
+    let start: u64 = 0
+    while start < s.len() {
+        let at = s.find_from("^", start) ?? s.len()
+        if at + 1 >= s.len() { break }
+        out.push(s[start..at])
+        let c = s.byte(at + 1)
+        if c == 'n' { out.push("\n") }
+        else if c == '^' { out.push("^") }
+        else if c == 39 { out.push("\"") }
+        else { out.push("^"); start = at + 1; continue }
+        start = at + 2
+    }
+    out.push(s[start..])
+    out
+}

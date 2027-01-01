@@ -1,0 +1,90 @@
+namespace vcard
+
+/// Escape a single text item. Normalize CRLF and CR to LF before encoding newlines.
+pub fn escape(text: str) -> str {
+    text.replace("\\", "\\\\").replace(",", "\\,").replace(";", "\\;")
+        .replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\\n")
+}
+
+/// Encode each list of text items before inserting the N or ADR delimiters.
+pub fn join_components(fields: [Vec<str>]) -> str {
+    let out = ""
+    for i in 0..fields.len() {
+        if i > 0 { out.push(";") }
+        for j in 0..fields[i].len() {
+            if j > 0 { out.push(",") }
+            out.push(escape(fields[i][j]))
+        }
+    }
+    out
+}
+
+/// Decode one text value, e.g. FN or NOTE. A URI should be read directly from `value`.
+pub fn Property.text(p: Property) -> str fails { Error } {
+    let i: u64 = 0
+    text_item(p.value, mut i, false, 0)?
+}
+
+/// N has five fields, ADR has seven. Each field is a list, including [""] for an empty field.
+pub fn Property.components(p: Property) -> Vec<Vec<str>> fails { Error } {
+    structured(std.text.ascii_upper_str(p.name), p.value, 0)?
+}
+
+// Stop at the next unescaped delimiter. Consuming a backslash pair together also
+// distinguishes an escaped comma from a separator after an escaped backslash.
+priv fn text_item(s: str, mut i: u64, compound: bool, line: u64) -> str fails { Error } {
+    let out = ""
+    let start = i
+    while i < s.len() {
+        let c = s.byte(i)
+        if compound && (c == ';' || c == ',') { break }
+        if c == ',' { fail Error { line, reason: "unescaped comma in single text value" } }
+        if c != '\\' { i += 1; continue }
+        out.push(s[start..i])
+        i += 1
+        if i == s.len() { fail Error { line, reason: "trailing backslash in text" } }
+        let next = s.byte(i)
+        if next == 'n' || next == 'N' { out.push("\n") }
+        else if next == ';' || next == ',' || next == '\\' { out.push(s[i..i + 1]) }
+        else { fail Error { line, reason: "unknown escape in text" } }
+        i += 1
+        start = i
+    }
+    out.push(s[start..i])
+    out
+}
+
+priv fn structured(name: str, s: str, line: u64) -> Vec<Vec<str>> fails { Error } {
+    if name != "N" && name != "ADR" { fail Error { line, reason: "expected N or ADR" } }
+    let count: u64 = if name == "N" { 5 } else { 7 }
+    let fields: Vec<Vec<str>> = []
+    let i: u64 = 0
+    while true {
+        let items: Vec<str> = [text_item(s, mut i, true, line)?]
+        while i < s.len() && s.byte(i) == ',' {
+            i += 1
+            items.push(text_item(s, mut i, true, line)?)
+        }
+        fields.push(items)
+        if i == s.len() || fields.len() == count { break }
+        i += 1
+    }
+    if fields.len() != count || i != s.len() {
+        fail Error { line, reason: "expected $count fields in $name" }
+    }
+    fields
+}
+
+// Check the common field grammars on both read and write. Keep extensions and
+// URI values opaque: their commas, semicolons and backslashes may be data.
+priv fn check_value(name: str, value: str, line: u64) fails { Error } {
+    if name == "BEGIN" || name == "END" || name == "VERSION" {
+        fail Error { line, reason: "unexpected $name inside card" }
+    }
+    if name == "N" || name == "ADR" {
+        let _ = structured(name, value, line)?
+    } else if name == "FN" || name == "EMAIL" || name == "NOTE" {
+        let i: u64 = 0
+        let _ = text_item(value, mut i, false, line)?
+    }
+}

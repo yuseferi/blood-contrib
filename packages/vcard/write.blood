@@ -1,0 +1,58 @@
+namespace vcard
+
+/// Write one card with VERSION:4.0 and CRLF endings, folding on UTF-8 boundaries.
+pub fn write(card: Card) -> str fails { Error } {
+    let out = "BEGIN:VCARD\r\nVERSION:4.0\r\n"
+    let has_fn = false
+    for p in card.properties {
+        let name = std.text.ascii_upper_str(p.name)
+        if !token(name) || (p.group != "" && !token(p.group)) {
+            fail Error { line: 0, reason: "invalid group or property name" }
+        }
+        check_value(name, p.value, 0)?
+        if name == "FN" { has_fn = true }
+        let line = ""
+        if p.group != "" { line.push("${p.group}.") }
+        line.push(name)
+        for param in p.params { write_param(mut line, param)? }
+        line.push(":")
+        line.push(p.value)
+        if !printable(line) { fail Error { line: 0, reason: "control character in content line" } }
+        fold(mut out, line)
+    }
+    if !has_fn { fail Error { line: 0, reason: "missing FN" } }
+    out.push("END:VCARD\r\n")
+    out
+}
+
+priv fn write_param(mut line: str, param: Parameter) fails { Error } {
+    if !token(param.name) || param.values.len() == 0 {
+        fail Error { line: 0, reason: "expected a parameter name and at least one value" }
+    }
+    let key = std.text.ascii_upper_str(param.name)
+    line.push(";$key=")
+    for i in 0..param.values.len() {
+        if i > 0 { line.push(",") }
+        let v = param.values[i]
+        if key == "TYPE" && !token(v) { fail Error { line: 0, reason: "expected TYPE token" } }
+        let encoded = v.replace("^", "^^").replace("\"", "^'").replace("\n", "^n")
+        if key == "GEO" || v.contains(":") || v.contains(";") || v.contains(",") {
+            line.push("\"$encoded\"")
+        } else { line.push(encoded) }
+    }
+}
+
+// Count the leading space in the 75-octet budget of each continuation.
+priv fn fold(mut out: str, line: str) {
+    let start: u64 = 0
+    let width: u64 = 75
+    while line.len() - start > width {
+        let cut = line.floor_char_boundary(start + width)
+        out.push(line[start..cut])
+        out.push("\r\n ")
+        start = cut
+        width = 74
+    }
+    out.push(line[start..])
+    out.push("\r\n")
+}

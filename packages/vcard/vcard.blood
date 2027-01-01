@@ -1,0 +1,34 @@
+namespace vcard
+
+/// First physical line of the offending content line, or zero outside the parser.
+pub struct Error { pub line: u64, pub reason: str }
+
+/// One parameter, with outer quotes removed and caret escapes decoded.
+@derive(Eq, Show)
+pub struct Parameter { pub name: str, pub values: Vec<str> }
+
+/// The group is empty when absent. The unfolded value retains its vCard syntax.
+@derive(Eq, Show)
+pub struct Property { pub group: str, pub name: str, pub params: Vec<Parameter>, pub value: str }
+
+/// Ordered properties, excluding BEGIN, VERSION and END.
+@derive(Eq, Show)
+pub struct Card { pub properties: Vec<Property> }
+
+/// Copy of the first matching property, across all groups. Iterate `properties` for repeats.
+pub fn Card.get(card: Card, name: str) -> Option<Property> {
+    for p in card.properties {
+        if std.text.eq_ignore_ascii_case(p.name, name) { return .Some(p.clone()) }
+    }
+    .None
+}
+
+/// First value of the named parameter. Use `params` for all occurrences and values.
+pub fn Property.parameter(p: Property, name: str) -> Option<str> {
+    for param in p.params {
+        if std.text.eq_ignore_ascii_case(param.name, name) && param.values.len() > 0 {
+            return .Some(param.values[0].clone())
+        }
+    }
+    .None
+}

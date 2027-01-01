@@ -1,0 +1,102 @@
+namespace vcard.tests
+
+priv fn refused(src: [u8]) -> u64 {
+    match try vcard.parse(src) {
+        .Ok(_) => 0
+        .Err(e) => e.line
+    }
+}
+
+test "one card keeps groups, repeated properties and opaque extension values in order" {
+    let src = "begin:vcard\nversion:4.0\nfn:Test\\, Kai\nitem1.email;type=home:k@example.org\nX-Private:a:b,c;d\\q\nItem2.EMAIL:k@example.net\nend:vcard"
+    let card = vcard.parse(src)?
+    assert card.properties.len() == 4
+    assert (card.properties[0].text()?) == "Test, Kai"
+    let .Some(email) = card.get("Email") else { assert false; return }
+    assert email.group == "item1" && email.value == "k@example.org"
+    assert email.parameter("TyPe") == .Some("home")
+    assert email.parameter("pref") == .None && card.get("TEL") == .None
+    assert card.properties[2].name == "X-PRIVATE" && card.properties[2].value == "a:b,c;d\\q"
+    assert card.properties[3].group == "Item2" && card.properties[3].value == "k@example.net"
+    let wire = vcard.write(card)?
+    assert wire.contains("\r\nitem1.EMAIL;TYPE=home:k@example.org\r\nX-PRIVATE:a:b,c;d\\q\r\n")
+    assert (vcard.parse(wire)?) == card
+}
+
+test "N and ADR keep empty fields, lists and escaped separators" {
+    let src = "BEGIN:VCARD\nVERSION:4.0\nFN:Kai\nN:Lee\\;Tan;Kai;A,B\\,C;;\nADR:;;Bay\\, 2,Unit 3;Town;;123;XY\nEND:VCARD"
+    let card = vcard.parse(src)?
+    let name = card.properties[1].components()?
+    assert name.len() == 5 && name[0] == ["Lee;Tan"] && name[2] == ["A", "B,C"]
+    assert name[3] == [""] && name[4] == [""]
+    let address = card.properties[2].components()?
+    assert address.len() == 7 && address[2] == ["Bay, 2", "Unit 3"]
+    assert vcard.join_components(name) == card.properties[1].value
+    assert vcard.join_components(address) == card.properties[2].value
+    assert (try card.properties[0].components()) is .Err(_)
+}
+
+test "quoted delimiters, TYPE lists, caret escapes and URI values" {
+    let src = "BEGIN:VCARD\nVERSION:4.0\nFN:Kai\nTEL;VALUE=uri;TYPE=\"work,voice\":tel:+1-555-0100;ext=7\nX-P;X-C=\"A,B:C;D\",other;X-L=^^n^n^'x^'^^^z:raw\nEND:VCARD"
+    let card = vcard.parse(src)?
+    let tel = card.properties[1]
+    assert tel.params[1].values == ["work", "voice"]
+    assert tel.value == "tel:+1-555-0100;ext=7"
+    let p = card.properties[2]
+    assert p.params[0].values == ["A,B:C;D", "other"]
+    assert p.parameter("X-L") == .Some("^n\n\"x\"^^z")
+    assert (vcard.parse(vcard.write(card)?)?) == card
+}
+
+test "unfold a quoted address parameter before decoding its caret escapes" {
+    let src = "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Test\r\nGEO;X-ADDRESS=\"Area A^nBay 2^nTo\r\n wn, ZZ\":geo:1.2,-3.4\r\nEND:VCARD\r\n"
+    let card = vcard.parse(src)?
+    let geo = card.properties[1]
+    assert geo.parameter("x-address") == .Some("Area A\nBay 2\nTown, ZZ")
+    assert geo.value == "geo:1.2,-3.4"
+    let wire = vcard.write(card)?
+    assert wire.contains("X-ADDRESS=\"Area A^nBay 2^nTown, ZZ\":geo:1.2,-3.4")
+    assert (vcard.parse(wire)?) == card
+}
+
+test "unfold bytes before checking UTF-8 and remove only one space or tab" {
+    let src = std.bytes.Bytes.new()
+    src.push_str("\u{feff}BEGIN:VCARD\r\nVERSION:4.0\r\nFN:caf")
+    src.push_byte(195)
+    src.push_str("\r\n\t")
+    src.push_byte(169)
+    src.push_str("\n  room\r\nEND:VCARD\r\n")
+    let card = vcard.parse(src.view_of())?
+    assert card.properties[0].value == "café room"
+    src.clear()
+    src.push_str("BEGIN:VCARD\nVERSION:4.0\nFN:")
+    src.push_byte(255)
+    src.push_str("\nEND:VCARD")
+    assert refused(src.view_of()) == 3
+}
+
+test "a file can contain multiple complete cards" {
+    let src = "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:A\r\nEND:VCARD\r\n"
+    let file = "${src}BEGIN:VCARD\nVERSION:4.0\nFN:B\nEND:VCARD"
+    assert refused(file) == 5
+    let cards = vcard.parse_all(file)?
+    assert cards.len() == 2 && cards[1].properties[0].value == "B"
+    assert (vcard.write(cards[0])?) == src
+    let broken = "${src}BEGIN:VCARD\nVERSION:4.0\nFN:Ka\n i\nNOTE:bad\\\n esc\nEND:VCARD"
+    let .Err(e) = try vcard.parse_all(broken) else { assert false; return }
+    assert e.line == 9 && e.reason == "unknown escape in text"
+    assert (try vcard.parse_all("${src}BEGIN:VCARD")) is .Err(_)
+    assert (try vcard.parse_all("")) is .Err(_)
+}
+
+test "broken cards fail on the first physical line of the bad property" {
+    assert refused("") == 1
+    assert refused("BEGIN:VCARD\nVERSION:3.0\nEND:VCARD") == 2
+    assert refused("BEGIN:VCARD\nFN:A\nVERSION:4.0\nEND:VCARD") == 2
+    assert refused("BEGIN:VCARD\nVERSION:4.0\nEND:VCARD") == 3
+    assert refused("BEGIN:VCARD\nVERSION:4.0\nFN:A\n") == 4
+    let start = "BEGIN:VCARD\nVERSION:4.0\nFN:A\n"
+    for bad in ["VERSION:4.0", "BEGIN:VCARD", "END:OTHER", "X.FN;P=\"foo\n bar:b", "N:A;B", "ADR:;;;;;;;", "NOTE:a\\q", "EMAIL:\\", "X:A\rB", ".FN:X"] {
+        assert refused("$start$bad\nEND:VCARD") == 4
+    }
+}

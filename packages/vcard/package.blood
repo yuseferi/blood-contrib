@@ -1,0 +1,5 @@
+/// Reads and writes vCard 4.0 contact cards (.vcf).
+Package {
+    name: "vcard"
+    caps: []
+}
