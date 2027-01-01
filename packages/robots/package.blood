@@ -1,0 +1,5 @@
+/// Reads robots.txt and says whether a crawler may open a page.
+Package {
+    name: "robots"
+    caps: []
+}

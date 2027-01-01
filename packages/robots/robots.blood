@@ -1,0 +1,232 @@
+namespace robots
+
+/// An `Allow` or `Disallow` line that has a path.
+@derive(Eq, Show)
+pub struct Rule {
+    pub allow: bool,
+    /// The path as it is in the file, such as `/private/*.pdf$`.
+    pub pattern: str,
+    /// Counted from 1.
+    pub line: u64,
+    /// The pattern as `encode` writes it, without the `$` at the end. Every 42 in it is a wildcard.
+    priv key: Vec<u8>,
+    /// Whether the pattern ended with `$`, so that the path has to end there too.
+    priv to_end: bool,
+}
+
+/// One or more `User-agent` lines and the rules below them.
+@derive(Eq, Show)
+pub struct Group { pub agents: Vec<str>, pub rules: Vec<Rule> }
+
+/// What a robots.txt file says, in the order it was written.
+@derive(Eq, Show)
+pub struct File { pub groups: Vec<Group>, pub sitemaps: Vec<str> }
+
+/// Reads the text of a robots.txt file. Lines that make no sense are skipped, as RFC 9309 asks, so this never fails.
+pub fn parse(src: str) -> File {
+    let file = File { groups: [], sitemaps: [] }
+    let n = src.len()
+    let from: u64 = if src.starts_with("\u{feff}") { 3 } else { 0 }
+    let line: u64 = 0
+    // Whether a User-agent line would join the last group. Only a rule ends the list of names, not a line such as Sitemap.
+    let naming = false
+    while from < n {
+        line += 1
+        let to = from
+        while to < n && src.byte(to) != 10 && src.byte(to) != 13 { to += 1 }
+        let text = src[from..to]
+        from = if to + 1 < n && src.byte(to) == 13 && src.byte(to + 1) == 10 { to + 2 } else { to + 1 }
+
+        let end = text.find("#") ?? text.len()
+        let colon = text[..end].find(":") ?? end
+        if colon == end { continue }
+        let key = trim(text[..colon])
+        let value = trim(text[colon + 1..end])
+
+        if std.text.eq_ignore_ascii_case(key, "user-agent") {
+            if !naming { file.groups.push(Group { agents: [], rules: [] }) }
+            naming = true
+            let name = token(value)
+            let last = file.groups.len() - 1
+            if name != "" { file.groups[last].agents.push(name) }
+        } else if std.text.eq_ignore_ascii_case(key, "sitemap") {
+            if value != "" { file.sitemaps.push(value) }
+        } else {
+            let allow = std.text.eq_ignore_ascii_case(key, "allow")
+            if !allow && !std.text.eq_ignore_ascii_case(key, "disallow") { continue }
+            naming = false
+            // A rule above the first User-agent line is for nobody, and one without a path changes nothing.
+            if file.groups.len() == 0 || value == "" { continue }
+            let to_end = value.ends_with("$$")
+            let key_end = if to_end { value.len() - 1 } else { value.len() }
+            let last = file.groups.len() - 1
+            file.groups[last].rules.push(Rule { allow, key: encode(value[..key_end], true), to_end, pattern: value, line })
+        }
+    }
+    file
+}
+
+/// Whether the crawler called `agent` may open `url`, which is a whole URL or a path that starts with `/`.
+/// `agent` is the short name, such as `ExampleBot`, and not the whole User-Agent header.
+pub fn File.allows(f: File, agent: str, url: str) -> bool {
+    if f.rule_for(agent, url) is .Some(r) { r.allow } else { true }
+}
+
+/// The rule that decides about `url`, or nothing if no rule is about it, which means that it is allowed.
+/// The longest pattern wins, and `Allow` wins if two are equally long.
+pub fn File.rule_for(f: File, agent: str, url: str) -> Option<Rule> {
+    let path = path_of(url)
+    if is_robots_txt(path) { return .None }
+
+    // The groups for * only count if no group has the name of the crawler.
+    let who = token(agent)
+    let named = false
+    for g in f.groups { if has_agent(g, who) { named = true } }
+    if !named { who = "*" }
+
+    let found = false
+    let best: u64 = 0
+    let best_allow = false
+    let at_group: u64 = 0
+    let at_rule: u64 = 0
+    for i in 0..f.groups.len() {
+        if !has_agent(f.groups[i], who) { continue }
+        for j in 0..f.groups[i].rules.len() {
+            let allow = f.groups[i].rules[j].allow
+            let size = f.groups[i].rules[j].key.len() + (if f.groups[i].rules[j].to_end { 1 } else { 0 })
+            // Comparing the sizes first saves matching rules that could not win.
+            if found && (size < best || (size == best && (best_allow || !allow))) { continue }
+            if !matches(f.groups[i].rules[j].key, f.groups[i].rules[j].to_end, path) { continue }
+            found = true
+            best = size
+            best_allow = allow
+            at_group = i
+            at_rule = j
+        }
+    }
+    if found { .Some(f.groups[at_group].rules[at_rule].clone()) } else { .None }
+}
+
+priv fn has_agent(g: Group, name: str) -> bool {
+    for a in g.agents { if std.text.eq_ignore_ascii_case(a, name) { return true } }
+    false
+}
+
+priv fn is_blank(b: u8) -> bool { b == 32 || b == 9 }
+
+/// Without the spaces and tabs at both ends.
+priv fn trim(s: str) -> str {
+    let from: u64 = 0
+    let to = s.len()
+    while from < to && is_blank(s.byte(from)) { from += 1 }
+    while to > from && is_blank(s.byte(to - 1)) { to -= 1 }
+    s[from..to].clone()
+}
+
+/// The name without a version or anything else behind it: `ExampleBot` for `ExampleBot/2.1`.
+priv fn token(s: str) -> str {
+    let t = trim(s)
+    let to: u64 = 0
+    while to < t.len() && !is_blank(t.byte(to)) && t.byte(to) != 47 { to += 1 }
+    t[..to].clone()
+}
+
+/// The path and query of a URL as `encode` writes them, always with a `/` at the start.
+priv fn path_of(url: str) -> Vec<u8> {
+    let end = url.find("#") ?? url.len()
+    let from: u64 = 0
+    // In `https://host/path`, the first of these marks is the colon. In `/path?to=https://host` it is not.
+    let mark = next_mark(url, 0, end, true)
+    if url[mark..end].starts_with("://") { from = next_mark(url, mark + 3, end, false) }
+    if from < end && url.byte(from) == 47 { return encode(url[from..end], false) }
+    let out: Vec<u8> = [47]
+    for b in encode(url[from..end], false) { out.push(b) }
+    out
+}
+
+/// Where the next `/` or `?` is, or a `:` if `colon` is set, or else `end`.
+priv fn next_mark(s: str, from: u64, end: u64, colon: bool) -> u64 {
+    let i = from
+    while i < end && s.byte(i) != 47 && s.byte(i) != 63 && !(colon && s.byte(i) == 58) { i += 1 }
+    i
+}
+
+/// RFC 9309 always allows the file with the rules itself.
+priv fn is_robots_txt(path: [u8]) -> bool {
+    let name = "/robots.txt"
+    if path.len() != name.len() { return false }
+    for i in 0..path.len() { if path[i] != name.byte(i) { return false } }
+    true
+}
+
+/// Writes a path in one way, so that `/é` and `/%c3%a9`, or `/a` and `/%61`, are the same bytes.
+/// Only letters, digits and `-._~` lose their `%`: `%2F` is not the same as `/`.
+/// A `*` stays as it is in a pattern, where it is a wildcard, and is `%2A` in a path.
+priv fn encode(s: str, pattern: bool) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        let b = s.byte(i)
+        if b == 37 && i + 2 < n && nibble(s.byte(i + 1)) < 16 && nibble(s.byte(i + 2)) < 16 {
+            let v = nibble(s.byte(i + 1)) * 16 + nibble(s.byte(i + 2))
+            if is_unreserved(v) { out.push(v) } else { push_escape(mut out, v) }
+            i += 3
+            continue
+        }
+        if is_unreserved(b) || is_mark(b) || (pattern && b == 42) { out.push(b) } else { push_escape(mut out, b) }
+        i += 1
+    }
+    out
+}
+
+priv fn push_escape(mut out: Vec<u8>, b: u8) {
+    out.push(37)
+    out.push(std.enc.hex_digit_upper((b / 16).to_u64()))
+    out.push(std.enc.hex_digit_upper((b % 16).to_u64()))
+}
+
+/// The value of a hex digit, or 16 if it is not one.
+priv fn nibble(b: u8) -> u8 {
+    if b >= 48 && b <= 57 { b - 48 } else if b >= 65 && b <= 70 { b - 55 } else if b >= 97 && b <= 102 { b - 87 } else { 16 }
+}
+
+/// Letters, digits and `-._~`, which mean the same with and without a `%`.
+priv fn is_unreserved(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 46 || b == 95 || b == 126
+}
+
+/// The other characters that a URL can have without a `%`, but not `*`, `$` and `#`, which are special in robots.txt.
+priv fn is_mark(b: u8) -> bool {
+    b == 33 || (b >= 38 && b <= 41) || b == 43 || b == 44 || b == 47 || b == 58 || b == 59 || b == 61 || b == 63 || b == 64 || b == 91 || b == 93
+}
+
+/// Whether `key` matches the start of `path`, or all of it if `to_end` is set.
+/// After a mismatch it only goes back to the last wildcard, so many wildcards do not make it explode.
+priv fn matches(key: [u8], to_end: bool, path: [u8]) -> bool {
+    let k: u64 = 0
+    let p: u64 = 0
+    let starred = false
+    let star_k: u64 = 0
+    let star_p: u64 = 0
+    while true {
+        if k == key.len() && (!to_end || p == path.len()) { return true }
+        if k < key.len() && key[k] == 42 {
+            k += 1
+            starred = true
+            star_k = k
+            star_p = p
+            continue
+        }
+        if k < key.len() && p < path.len() && key[k] == path[p] {
+            k += 1
+            p += 1
+            continue
+        }
+        if !starred || star_p == path.len() { return false }
+        star_p += 1
+        p = star_p
+        k = star_k
+    }
+    false
+}
