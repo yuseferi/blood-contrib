@@ -17,6 +17,7 @@ This is a community project. It is not part of Blood, and the Blood team does no
 | [ini](packages/ini) | Reads and writes INI files, with sections, comments, quoted values and line numbers in errors | @yuseferi |
 | [multipart](packages/multipart) | Reads and writes multipart/form-data bodies with size and part limits | @PriyanujBora |
 | [plist](packages/plist) | Reads and writes Apple XML and binary property lists | @Slavov88 |
+| [robots](packages/robots) | Reads robots.txt and says whether a crawler may open a page | @el-noir |
 | [shellwords](packages/shellwords) | Splits POSIX shell command lines into words and quotes words for shell commands | @PriyanujBora |
 | [stun](packages/stun) | Encodes and decodes STUN messages (RFC 8489) for IPv4 and IPv6 | @PriyanujBora |
 | [ulid](packages/ulid) | Encodes, decodes, and orders 128-bit ULIDs (Crockford Base32) | @PriyanujBora |

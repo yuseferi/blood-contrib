@@ -1,0 +1,154 @@
+namespace robots.tests
+
+// The example of RFC 9309, section 5.1.
+priv fn simple() -> str {
+    "User-Agent: *\nDisallow: *.gif$$\nDisallow: /example/\nAllow: /publications/\n\nUser-Agent: foobot\nDisallow:/\nAllow:/example/page.html\nAllow:/example/allowed.gif\n\nUser-Agent: barbot\nUser-Agent: bazbot\nDisallow: /example/page.html\n\nUser-Agent: quxbot\n"
+}
+
+/// Whether a file with only this rule for everyone blocks the URL.
+priv fn blocks(pattern: str, url: str) -> bool {
+    !robots.parse("User-agent: *\nDisallow: $pattern\n").allows("ExampleBot", url)
+}
+
+test "the example in the README" {
+    let file = robots.parse("User-agent: *\nDisallow: /private/\nAllow: /private/help.html\n")
+    assert file.allows("ExampleBot", "https://example.com/about.html")
+    assert !file.allows("ExampleBot", "https://example.com/private/data.html")
+    assert file.allows("ExampleBot", "/private/help.html")
+    if file.rule_for("ExampleBot", "/private/data.html") is .Some(rule) {
+        assert rule.pattern == "/private/" && rule.line == 2
+    }
+}
+
+test "the simple example of the RFC" {
+    let f = robots.parse(simple())
+    assert f.groups.len() == 4
+    assert f.allows("otherbot", "/publications/a.html")
+    assert !f.allows("otherbot", "/example/a.html")
+    assert !f.allows("otherbot", "/pictures/a.gif")
+    assert f.allows("otherbot", "/pictures/a.gif?size=2")
+    assert f.allows("foobot", "/example/page.html")
+    assert f.allows("foobot", "/example/allowed.gif")
+    assert !f.allows("foobot", "/publications/a.html")
+    assert !f.allows("barbot", "/example/page.html")
+    assert !f.allows("bazbot", "/example/page.html")
+    assert f.allows("bazbot", "/example/a.gif")
+    assert f.allows("quxbot", "/example/page.html")
+}
+
+test "the longest pattern wins, and Allow if they are equally long" {
+    let f = robots.parse("User-agent: foobot\nAllow: /example/page/\nDisallow: /example/page/disallowed.gif\n")
+    assert !f.allows("foobot", "/example/page/disallowed.gif")
+    assert f.allows("foobot", "/example/page/other.gif")
+    assert robots.parse("User-agent: *\nDisallow: /a\nAllow: /a\n").allows("x", "/a")
+    assert robots.parse("User-agent: *\nAllow: /a\nDisallow: /a\n").allows("x", "/a")
+    let shop = robots.parse("User-agent: *\nDisallow: /\nAllow: /$$\n")
+    assert shop.allows("x", "/")
+    assert !shop.allows("x", "/cart")
+}
+
+test "rule_for says which line decided" {
+    let f = robots.parse("# hello\nUser-agent: *\nDisallow: /private/\nAllow: /private/help.html # open\n")
+    let .Some(r) = f.rule_for("x", "/private/help.html") else { assert false; return }
+    assert r.allow && r.pattern == "/private/help.html" && r.line == 4
+    let .Some(d) = f.rule_for("x", "/private/a") else { assert false; return }
+    assert !d.allow && d.pattern == "/private/" && d.line == 3
+    assert f.rule_for("x", "/about.html").is_none()
+}
+
+test "names of crawlers" {
+    let f = robots.parse("User-agent: ExampleBot/2.1\nDisallow: /a\n\nUser-agent: *\nDisallow: /b\n\nuser-agent: EXAMPLEBOT\ndisallow: /c\n")
+    assert !f.allows("examplebot", "/a")
+    assert f.allows("examplebot", "/b")
+    assert !f.allows("examplebot", "/c")
+    assert !f.allows("ExampleBot/3.0", "/a")
+    assert f.allows("Example", "/a")
+    assert f.allows("ExampleBotNews", "/a")
+    assert !f.allows("Example", "/b")
+    assert !f.allows("", "/b")
+    assert !f.allows("*", "/b")
+}
+
+test "only a rule ends the list of names" {
+    let f = robots.parse("User-agent: a\n\nSitemap: https://example.com/map.xml\nCrawl-delay: 5\n# note\nUser-agent: b\nDisallow: /x\nUser-agent: c\nDisallow:\nUser-agent: d\nDisallow: /y\n")
+    assert f.groups.len() == 3
+    assert !f.allows("a", "/x")
+    assert !f.allows("b", "/x")
+    assert f.allows("c", "/x") && f.allows("c", "/y")
+    assert !f.allows("d", "/y")
+    assert f.sitemaps.len() == 1 && f.sitemaps[0] == "https://example.com/map.xml"
+}
+
+test "wildcards and the end mark" {
+    assert blocks("/this/*/exactly", "/this/a/b/exactly")
+    assert blocks("/this/*/exactly", "/this//exactly/more")
+    assert !blocks("/this/*/exactly", "/this/exactly")
+    assert blocks("/this/path/exactly$$", "/this/path/exactly")
+    assert !blocks("/this/path/exactly$$", "/this/path/exactly/more")
+    assert blocks("*.pdf$$", "/a.pdf/b.pdf")
+    assert !blocks("*.pdf$$", "/a.pdf/b")
+    assert blocks("*", "/")
+    assert blocks("/a*$$", "/abc")
+    assert blocks("/a$$b", "/a$$bc")
+    assert !blocks("/a$$b", "/a")
+    assert !blocks("/Fish", "/fish")
+    assert !blocks("fish", "/fish")
+}
+
+test "percent signs, from figures 4 and 6 of the RFC" {
+    assert blocks("/foo/bar?baz=quz", "/foo/bar?baz=quz")
+    assert blocks("/foo/bar/ツ", "/foo/bar/%E3%83%84")
+    assert blocks("/foo/bar/%e3%83%84", "/foo/bar/ツ")
+    assert blocks("/foo/bar/%62%61%7A", "/foo/bar/baz")
+    assert blocks("/foo/bar/baz", "/foo/bar/%62%61%7A")
+    assert blocks("/path/file-with-a-%2A.html", "https://www.example.com/path/file-with-a-*.html")
+    assert !blocks("/path/file-with-a-%2A.html", "/path/file-with-a-b.html")
+    assert blocks("/path/foo-%24", "https://www.example.com/path/foo-$$")
+    assert !blocks("/a%2Fb", "/a/b")
+    assert blocks("/a b", "/a%20b")
+}
+
+test "whole URLs and paths" {
+    assert blocks("/a", "https://example.com/a")
+    assert blocks("/a", "https://example.com:8080/a?b=c#d")
+    assert !blocks("/a", "https://a/b")
+    assert blocks("/", "https://example.com")
+    assert blocks("/?q", "https://example.com?q=1")
+    assert blocks("/go?to=", "/go?to=https://example.com/b")
+    assert !blocks("/b", "/go?to=https://example.com/b")
+    assert blocks("/", "")
+    assert blocks("/a$$", "/a#part")
+}
+
+test "robots.txt itself is always allowed" {
+    let f = robots.parse("User-agent: *\nDisallow: /\n")
+    assert f.allows("x", "/robots.txt")
+    assert f.allows("x", "https://example.com/robots.txt")
+    assert !f.allows("x", "/robots.txt.bak")
+    assert !f.allows("x", "/a/robots.txt")
+}
+
+test "empty and broken input" {
+    assert robots.parse("").allows("x", "/a")
+    assert robots.parse("\u{feff}").groups.len() == 0
+    assert robots.parse("Disallow: /\n").allows("x", "/a")
+    assert robots.parse("<html>\n: /\n:\n#\nuser-agent\nDisallow /\n\u{0}\n").allows("x", "/a")
+    assert robots.parse("User-agent:\nDisallow: /\n").allows("", "/a")
+    let f = robots.parse("\u{feff}User-agent: *\r\n???\r\nDisallow : /a\r\rDisallow:\t/b # note")
+    assert !f.allows("x", "/a") && !f.allows("x", "/b") && f.allows("x", "/c")
+    assert f.groups[0].rules[0].line == 3 && f.groups[0].rules[1].line == 5
+    assert blocks("/100%", "/100%")
+    assert blocks("/100%", "/100%25")
+    assert blocks("/%4", "/%4")
+    assert blocks("/%zz", "/%zz")
+}
+
+test "many wildcards do not take forever" {
+    let pattern = "/"
+    let path = "/"
+    for _ in 0..200u64 { pattern.push("*a") }
+    for _ in 0..4000u64 { path.push("a") }
+    assert blocks(pattern, path)
+    pattern.push("*b")
+    assert !blocks(pattern, path)
+}
