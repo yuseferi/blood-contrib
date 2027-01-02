@@ -1,0 +1,140 @@
+namespace accept.tests
+
+priv fn shown(ranges: [accept.Choice]) -> str {
+    let parts: Vec<str> = []
+    for r in ranges { parts.push("${r.name}=${r.q}") }
+    std.text.join(parts, " ")
+}
+
+priv fn ranges(header: str) -> Vec<accept.MediaRange> {
+    let .Ok(out) = try accept.media(header) else { assert header == "a readable header"; return [] }
+    out
+}
+
+priv fn languages(header: str) -> Vec<accept.Choice> {
+    let .Ok(out) = try accept.languages(header) else { assert header == "a readable header"; return [] }
+    out
+}
+
+priv fn encodings(header: str) -> Vec<accept.Choice> {
+    let .Ok(out) = try accept.encodings(header) else { assert header == "a readable header"; return [] }
+    out
+}
+
+priv fn quality(header: str, offer: str) -> u64 {
+    let .Ok(q) = try accept.media_quality(ranges(header), offer) else { assert offer == "a media type"; return 0 }
+    q
+}
+
+priv fn best(header: str, offers: [str]) -> str {
+    let .Ok(found) = try accept.best_media(ranges(header), offers) else { return "an offer is broken" }
+    found ?? "none"
+}
+
+// The error as "offset reason", or "" if the header was accepted.
+priv fn media_problem(header: str) -> str {
+    match try accept.media(header) { .Ok(_) => "", .Err(e) => "${e.offset} ${e.reason}" }
+}
+
+priv fn language_problem(header: str) -> str {
+    match try accept.languages(header) { .Ok(_) => "", .Err(e) => "${e.offset} ${e.reason}" }
+}
+
+priv fn encoding_problem(header: str) -> str {
+    match try accept.encodings(header) { .Ok(_) => "", .Err(e) => "${e.offset} ${e.reason}" }
+}
+
+test "the README example" {
+    let wanted = ranges("text/html, application/json;q=0.9, */*;q=0.1")
+    let .Ok(found) = try accept.best_media(wanted, ["application/json", "text/html"]) else { assert false; return }
+    assert found == .Some("text/html")
+    assert accept.best_language(languages("de-CH, de;q=0.9, en;q=0.7"), ["en", "de"]) == .Some("de")
+    assert accept.best_encoding(encodings("gzip, br;q=0.8"), ["br", "gzip"]) == .Some("gzip")
+}
+
+test "the table in RFC 9110 section 12.5.1" {
+    let header = "text/*;q=0.3, text/plain;q=0.7, text/plain;format=flowed, text/plain;format=fixed;q=0.4, */*;q=0.5"
+    assert quality(header, "text/plain;format=flowed") == 1000
+    assert quality(header, "text/plain") == 700
+    assert quality(header, "text/html") == 300
+    assert quality(header, "image/jpeg") == 500
+    assert quality(header, "text/plain;format=fixed") == 400
+    assert quality(header, "text/html;level=3") == 300
+}
+
+test "entries keep their parameters" {
+    let all = ranges("Text/HTML;Level=1;q=0.25;Title=\"a, \\\"b\\\"; ü\" , */*")
+    assert all.len() == 2 && all[0].kind == "text" && all[0].subtype == "html" && all[0].q == 250
+    assert all[0].params.len() == 2
+    assert all[0].params[0] == accept.Param { name: "level", value: "1" }
+    assert all[0].params[1] == accept.Param { name: "title", value: "a, \"b\"; ü" }
+    assert all[1].kind == "*" && all[1].q == 1000
+}
+
+test "empty headers, entries and parameters" {
+    assert ranges("").is_empty() && languages("").is_empty() && encodings(" , ,").is_empty()
+    assert ranges(",a/b, ,\tc/d ,").len() == 2
+    assert ranges("a/b;;q=0.5;")[0].q == 500
+    assert best("", ["text/html"]) == "none"
+    // Without an entry, only the answer without a coding is fine.
+    assert accept.best_encoding(encodings(""), ["gzip", "identity"]) == .Some("identity")
+    let none: [str] = []
+    assert best("*/*", none) == "none"
+}
+
+test "q has at most three digits and ends at 1" {
+    assert shown(languages("a, b;q=0, c;q=0., d;q=0.5, e ; Q=0.05, f;q=0.125, g;q=1.000")) == "a=1000 b=0 c=0 d=500 e=50 f=125 g=1000"
+    for bad in ["a;q=1.001", "a;q=2", "a;q=-1", "a;q=", "a;q=.5"] { assert language_problem(bad) == "4 q must be from 0 to 1" }
+    assert language_problem("a;q=0.1234") == "9 q has at most three digits after the point"
+    assert language_problem("a;q=00") == "5 q has at most three digits after the point"
+    assert language_problem("a;q=0 .5") == "6 expected a comma"
+    assert media_problem("a/b;q=0.5;q=0.5") == "10 second q"
+}
+
+test "broken headers are errors at the right place" {
+    assert media_problem("text") == "4 expected /"
+    assert media_problem("a/b c/d") == "4 expected a comma"
+    assert media_problem("a/") == "2 expected a name"
+    assert media_problem("a/b, */html") == "5 only */* may start with *"
+    assert media_problem("a/b;c") == "5 expected ="
+    assert media_problem("a/b;c=") == "6 expected a value"
+    assert media_problem("a/b;c=\"d") == "6 missing closing quote"
+    assert media_problem("a/b;c=\"\\") == "6 missing closing quote"
+    assert media_problem("a/b;c=\"\n\"") == "7 control character"
+    assert media_problem("ä/b") == "0 expected a name"
+    assert language_problem("en;") == "3 expected q="
+    assert language_problem("en;level=1") == "3 expected q="
+    for bad in ["en_US", "e1", "abcdefghi", "en-", "-en", "en--us", "*-de"] { assert language_problem(bad) == "0 not a language range" || language_problem(bad) == "2 expected a comma" }
+    assert encoding_problem("gzip, b r") == "8 expected a comma"
+}
+
+test "the most specific range decides, even with a lower q" {
+    assert quality("*/*, text/*;q=0.5, text/html;q=0", "text/html") == 0
+    assert quality("text/html;level=1;q=0.2, text/html", "text/html;level=1;charset=utf-8") == 200
+    assert quality("text/html;level=1", "text/html") == 0
+    let header = languages("en, en-GB;q=0.3, *;q=0.1, fr;q=0")
+    assert accept.language_quality(header, "en-gb-oed") == 300 && accept.language_quality(header, "en-US") == 1000
+    assert accept.language_quality(header, "eng") == 100 && accept.language_quality(header, "fr-CA") == 0
+    let codings = encodings("gzip;q=0.5, *;q=0")
+    assert accept.encoding_quality(codings, "GZIP") == 500 && accept.encoding_quality(codings, "br") == 0
+    assert accept.encoding_quality(codings, "identity") == 0 && accept.encoding_quality(encodings("gzip"), "identity") == 1000
+}
+
+test "earlier offers win ties and broken offers are errors" {
+    assert best("*/*", ["text/html", "image/png"]) == "text/html"
+    assert best("image/*, text/*", ["text/html", "image/png"]) == "text/html"
+    for bad in ["text", "text/html, a/b", ""] { assert best("*/*", [bad.clone()]) == "an offer is broken" }
+    assert accept.best_language(languages("*"), ["pt", "es"]) == .Some("pt")
+}
+
+test "every cut of a header is read or refused without a trap" {
+    let header = "text/html;level=1;t=\"a\\\"ü\";q=0.5, */*;q=0.125"
+    let bytes = std.bytes.of_str(header)
+    let read: Vec<u64> = []
+    for i in 0..header.len() {
+        // One cut is in the middle of the ü and no text.
+        let .Ok(cut) = try std.bytes.to_str(bytes[0..i]) else { continue }
+        if media_problem(cut) == "" { read.push(i) }
+    }
+    assert read == [0, 6, 7, 8, 9, 10, 17, 18, 27, 28, 31, 32, 33, 34, 35, 38, 39, 42, 43, 44, 45]
+}

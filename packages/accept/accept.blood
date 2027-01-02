@@ -1,0 +1,266 @@
+namespace accept
+
+/// Offset is a zero-based byte position in the header or offer that was read.
+pub struct Error { pub offset: u64, pub reason: str }
+
+/// `level=1`. The name is in lower case. Quotes and backslashes are removed from the value.
+@derive(Eq)
+pub struct Param { pub name: str, pub value: str }
+
+/// One entry of `Accept`, such as `text/*;q=0.3`. Type and subtype are in lower case, and either may be `*`.
+/// `q` counts in thousandths, from 0 to 1000. 0 means "not this one".
+@derive(Eq)
+pub struct MediaRange { pub kind: str, pub subtype: str, pub params: Vec<Param>, pub q: u64 }
+
+/// One entry of `Accept-Language` or `Accept-Encoding`, in lower case. `q` counts in thousandths.
+@derive(Eq)
+pub struct Choice { pub name: str, pub q: u64 }
+
+/// Reads an `Accept` header, such as `text/html, */*;q=0.1`.
+pub fn media(header: str) -> Vec<MediaRange> fails { Error } {
+    let out: Vec<MediaRange> = []
+    let at: u64 = 0
+    while entry(header, mut at, !out.is_empty())? { out.push(media_range(header, mut at, true)?) }
+    out
+}
+
+/// Reads an `Accept-Language` header, such as `de-CH, de;q=0.9, *;q=0.5`.
+pub fn languages(header: str) -> Vec<Choice> fails { Error } {
+    let out: Vec<Choice> = []
+    let at: u64 = 0
+    while entry(header, mut at, !out.is_empty())? {
+        let start = at
+        let name = token(header, mut at)?
+        check_language(name, start)?
+        out.push(Choice { name, q: weight(header, mut at)? })
+    }
+    out
+}
+
+/// Reads an `Accept-Encoding` header, such as `br, gzip;q=0.8`.
+pub fn encodings(header: str) -> Vec<Choice> fails { Error } {
+    let out: Vec<Choice> = []
+    let at: u64 = 0
+    while entry(header, mut at, !out.is_empty())? {
+        let name = token(header, mut at)?
+        out.push(Choice { name, q: weight(header, mut at)? })
+    }
+    out
+}
+
+/// The `q` of a media type such as `text/html;charset=utf-8`: that of the most specific range that matches it.
+/// 0 if the client does not want it. Fails if the offer is not a media type.
+pub fn media_quality(ranges: [MediaRange], offer: str) -> u64 fails { Error } {
+    let at: u64 = 0
+    let own = media_range(offer, mut at, false)?
+    if at != offer.len() { fail Error { offset: at, reason: "unexpected text after the media type" } }
+    let best: u64 = 0
+    let q: u64 = 0
+    for range in ranges {
+        let rank = specificity(range, own)
+        if rank > best { best = rank; q = range.q }
+    }
+    q
+}
+
+/// The `q` of a language tag such as `en-GB`: that of the longest range that is equal to it or a prefix up to a `-`.
+/// `*` counts only if no other range matches. 0 if the client does not want it.
+pub fn language_quality(ranges: [Choice], tag: str) -> u64 {
+    let own = std.text.lower(tag)
+    let best: u64 = 0
+    let q: u64 = 0
+    for range in ranges {
+        let rank: u64 = if range.name == "*" { 1 } else if covers(range.name, own) { 1 + range.name.len() } else { 0 }
+        if rank > best { best = rank; q = range.q }
+    }
+    q
+}
+
+/// The `q` of a content coding such as `gzip`. `*` stands for every coding that is not listed.
+/// `identity`, which means no coding, is accepted unless the header rules it out.
+pub fn encoding_quality(ranges: [Choice], coding: str) -> u64 {
+    let own = std.text.lower(coding)
+    let other: Option<u64> = .None
+    for range in ranges {
+        if range.name == own { return range.q }
+        if range.name == "*" && other.is_none() { other = .Some(range.q) }
+    }
+    other ?? (if own == "identity" { 1000 } else { 0 })
+}
+
+/// The media type that the client likes most, or None if it wants none of them. Earlier offers win ties.
+pub fn best_media(ranges: [MediaRange], offers: [str]) -> Option<str> fails { Error } {
+    let best: u64 = 0
+    let found: Option<str> = .None
+    for offer in offers {
+        let q = media_quality(ranges, offer)?
+        if q > best { best = q; found = .Some(offer.clone()) }
+    }
+    found
+}
+
+/// The language tag that the client likes most, or None if it wants none of them. Earlier offers win ties.
+pub fn best_language(ranges: [Choice], offers: [str]) -> Option<str> {
+    let best: u64 = 0
+    let found: Option<str> = .None
+    for offer in offers {
+        let q = language_quality(ranges, offer)
+        if q > best { best = q; found = .Some(offer.clone()) }
+    }
+    found
+}
+
+/// The content coding that the client likes most, or None if it wants none of them. Earlier offers win ties.
+pub fn best_encoding(ranges: [Choice], offers: [str]) -> Option<str> {
+    let best: u64 = 0
+    let found: Option<str> = .None
+    for offer in offers {
+        let q = encoding_quality(ranges, offer)
+        if q > best { best = q; found = .Some(offer.clone()) }
+    }
+    found
+}
+
+// 0 for no match. Otherwise a range with more in common with the offer gets a higher number.
+priv fn specificity(range: MediaRange, offer: MediaRange) -> u64 {
+    let any = range.kind == "*" && range.subtype == "*"
+    if !any && range.kind != offer.kind { return 0 }
+    let all = range.subtype == "*"
+    if !all && range.subtype != offer.subtype { return 0 }
+    for param in range.params { if !offer.params.contains(param) { return 0 } }
+    let level: u64 = if any { 1 } else if all { 2 } else { 3 }
+    level + 3 * range.params.len()
+}
+
+priv fn covers(range: str, tag: str) -> bool {
+    std.text.starts_with(tag, range) && (tag.len() == range.len() || tag.byte(range.len()) == '-')
+}
+
+// Moves to the next entry of a list. Empty entries are skipped, as RFC 9110 asks. False at the end.
+priv fn entry(src: str, mut at: u64, more: bool) -> bool fails { Error } {
+    spaces(src, mut at)
+    if more && at < src.len() && src.byte(at) != ',' { fail Error { offset: at, reason: "expected a comma" } }
+    while at < src.len() && src.byte(at) == ',' { at += 1; spaces(src, mut at) }
+    at < src.len()
+}
+
+priv fn spaces(src: str, mut at: u64) {
+    while at < src.len() && (src.byte(at) == ' ' || src.byte(at) == '\t') { at += 1 }
+}
+
+// Steps over a `;` and the blanks around it. Blanks without one are left alone.
+priv fn semicolon(src: str, mut at: u64) -> bool {
+    let end = at
+    spaces(src, mut end)
+    if end == src.len() || src.byte(end) != ';' { return false }
+    at = end + 1
+    spaces(src, mut at)
+    true
+}
+
+priv fn is_token(c: u8) -> bool {
+    match c {
+        '!' | '#' | '$' | '%' | '&' | '\'' | '*' | '+' | '-' | '.' | '^' | '_' | '`' | '|' | '~' => true,
+        _ => std.text.is_ascii_digit(c) || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'),
+    }
+}
+
+// One word, in lower case.
+priv fn token(src: str, mut at: u64) -> str fails { Error } {
+    let start = at
+    while at < src.len() && is_token(src.byte(at)) { at += 1 }
+    if at == start { fail Error { offset: at, reason: "expected a name" } }
+    std.text.lower(src[start..at])
+}
+
+// A media range, or a media type if `weighted` is false. Then `q` is a parameter like any other.
+priv fn media_range(src: str, mut at: u64, weighted: bool) -> MediaRange fails { Error } {
+    let start = at
+    let kind = token(src, mut at)?
+    if at == src.len() || src.byte(at) != '/' { fail Error { offset: at, reason: "expected /" } }
+    at += 1
+    let subtype = token(src, mut at)?
+    if kind == "*" && subtype != "*" { fail Error { offset: start, reason: "only */* may start with *" } }
+    let params: Vec<Param> = []
+    let q: Option<u64> = .None
+    while semicolon(src, mut at) {
+        // `a/b;;q=1` and `a/b;` are allowed.
+        if at == src.len() || src.byte(at) == ';' || src.byte(at) == ',' { continue }
+        let name_at = at
+        let name = token(src, mut at)?
+        if at == src.len() || src.byte(at) != '=' { fail Error { offset: at, reason: "expected =" } }
+        at += 1
+        if weighted && name == "q" {
+            if q.is_some() { fail Error { offset: name_at, reason: "second q" } }
+            q = .Some(quality(src, mut at)?)
+        } else {
+            params.push(Param { name, value: param_value(src, mut at)? })
+        }
+    }
+    MediaRange { kind, subtype, params, q: q ?? 1000 }
+}
+
+priv fn param_value(src: str, mut at: u64) -> str fails { Error } {
+    let start = at
+    if at == src.len() || src.byte(at) != '"' {
+        while at < src.len() && is_token(src.byte(at)) { at += 1 }
+        if at == start { fail Error { offset: at, reason: "expected a value" } }
+        return src[start..at].clone()
+    }
+    let out: Vec<u8> = []
+    at += 1
+    while at < src.len() {
+        let c = src.byte(at)
+        if c == '"' { at += 1; return out.to_str() ?? "" }
+        if c == '\\' && at + 1 < src.len() { at += 1; c = src.byte(at) }
+        if c == 127 || (c < 32 && c != '\t') { fail Error { offset: at, reason: "control character" } }
+        out.push(c)
+        at += 1
+    }
+    fail Error { offset: start, reason: "missing closing quote" }
+}
+
+// The optional `;q=` after a language or coding.
+priv fn weight(src: str, mut at: u64) -> u64 fails { Error } {
+    if !semicolon(src, mut at) { return 1000 }
+    if at + 1 >= src.len() || (src.byte(at) != 'q' && src.byte(at) != 'Q') || src.byte(at + 1) != '=' {
+        fail Error { offset: at, reason: "expected q=" }
+    }
+    at += 2
+    quality(src, mut at)?
+}
+
+// 0 to 1 with at most three digits after the point, in thousandths.
+priv fn quality(src: str, mut at: u64) -> u64 fails { Error } {
+    let start = at
+    if at == src.len() || (src.byte(at) != '0' && src.byte(at) != '1') { fail Error { offset: start, reason: "q must be from 0 to 1" } }
+    let q: u64 = (src.byte(at) - '0').to_u64() * 1000
+    at += 1
+    if at < src.len() && src.byte(at) == '.' {
+        at += 1
+        let unit: u64 = 100
+        while unit > 0 && at < src.len() && std.text.is_ascii_digit(src.byte(at)) {
+            q += (src.byte(at) - '0').to_u64() * unit
+            unit /= 10
+            at += 1
+        }
+    }
+    if q > 1000 { fail Error { offset: start, reason: "q must be from 0 to 1" } }
+    if at < src.len() && is_token(src.byte(at)) { fail Error { offset: at, reason: "q has at most three digits after the point" } }
+    q
+}
+
+// `*`, or letters and digits in groups of 1 to 8 with `-` between them. The first group has letters only.
+priv fn check_language(name: str, offset: u64) fails { Error } {
+    if name == "*" { return }
+    let first = true
+    for part in std.text.split(name, "-") {
+        let good = part.len() >= 1 && part.len() <= 8
+        for i in 0..part.len() {
+            let c = part.byte(i)
+            if !((c >= 'a' && c <= 'z') || (!first && std.text.is_ascii_digit(c))) { good = false }
+        }
+        if !good { fail Error { offset, reason: "not a language range" } }
+        first = false
+    }
+}
