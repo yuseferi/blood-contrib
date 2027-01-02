@@ -1,0 +1,5 @@
+/// Reads and writes bencode, the format of BitTorrent files.
+Package {
+    name: "bencode"
+    caps: []
+}

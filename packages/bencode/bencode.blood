@@ -1,0 +1,166 @@
+namespace bencode
+
+/// Offset is a zero-based byte position in the input, or 0 when writing.
+pub struct Error { pub offset: u64, pub reason: str }
+
+/// Keys are bytes. Most are ASCII words such as `info`.
+pub struct Entry { pub key: Vec<u8>, pub value: Value }
+
+/// Strings are raw bytes, because bencode does not say which encoding they use.
+pub enum Value {
+    Integer(i64),
+    Bytes(Vec<u8>),
+    List(Vec<Value>),
+    Dict(Vec<Entry>),
+}
+
+/// A copy of the value for this key, or None for a missing key or a non-dictionary.
+pub fn Value.get(v: Value, key: [u8]) -> Option<Value> {
+    let .Dict(entries) = v else { return .None }
+    for entry in entries {
+        if std.bytes.eq(entry.key, key) { return .Some(entry.value.clone()) }
+    }
+    .None
+}
+
+priv const MAX_DEPTH: u64 = 64
+
+/// Reads exactly one value. Anything that `write` would not produce is an error, such as
+/// unsorted keys, leading zeros or bytes after the value.
+pub fn parse(src: [u8]) -> Value fails { Error } {
+    let at: u64 = 0
+    let value = read(src, mut at, 0)?
+    if at != src.len() { fail Error { offset: at, reason: "unexpected bytes after the value" } }
+    value
+}
+
+priv fn read(src: [u8], mut at: u64, depth: u64) -> Value fails { Error } {
+    if at == src.len() { fail Error { offset: at, reason: "expected a value" } }
+    let start = at
+    let tag = src[at]
+    if std.text.is_ascii_digit(tag) { return .Bytes(read_bytes(src, mut at)?) }
+    at += 1
+    match tag {
+        'i' => .Integer(read_integer(src, mut at)?),
+        'l' => {
+            if depth == MAX_DEPTH { fail Error { offset: start, reason: "nested too deeply" } }
+            let items: Vec<Value> = []
+            while !closes(src, mut at)? { items.push(read(src, mut at, depth + 1)?) }
+            .List(items)
+        },
+        'd' => {
+            if depth == MAX_DEPTH { fail Error { offset: start, reason: "nested too deeply" } }
+            let entries: Vec<Entry> = []
+            while !closes(src, mut at)? {
+                let key_at = at
+                if !std.text.is_ascii_digit(src[at]) { fail Error { offset: at, reason: "expected a string as key" } }
+                let key = read_bytes(src, mut at)?
+                if !entries.is_empty() && !before(entries[entries.len() - 1].key, key) {
+                    fail Error { offset: key_at, reason: "keys must be sorted and unique" }
+                }
+                let value = read(src, mut at, depth + 1)?
+                entries.push(Entry { key, value })
+            }
+            .Dict(entries)
+        },
+        _ => fail Error { offset: start, reason: "expected a value" },
+    }
+}
+
+// Steps over the `e` that ends a list or dictionary.
+priv fn closes(src: [u8], mut at: u64) -> bool fails { Error } {
+    if at == src.len() { fail Error { offset: at, reason: "expected e" } }
+    if src[at] != 'e' { return false }
+    at += 1
+    true
+}
+
+// The end of the digits that start here. One digit at least, and no leading zero.
+priv fn digits(src: [u8], at: u64) -> u64 fails { Error } {
+    let end = at
+    while end < src.len() && std.text.is_ascii_digit(src[end]) { end += 1 }
+    if end == at { fail Error { offset: at, reason: "expected a digit" } }
+    if src[at] == '0' && end - at > 1 { fail Error { offset: at, reason: "leading zero" } }
+    end
+}
+
+priv fn read_integer(src: [u8], mut at: u64) -> i64 fails { Error } {
+    let start = at
+    let negative = at < src.len() && src[at] == '-'
+    let first = if negative { at + 1 } else { at }
+    let end = digits(src, first)?
+    if negative && src[first] == '0' { fail Error { offset: start, reason: "negative zero" } }
+    if end == src.len() || src[end] != 'e' { fail Error { offset: end, reason: "expected e" } }
+    // Count down, since i64 reaches one further below zero than above it.
+    let n: i64 = 0
+    for i in first..end {
+        let digit = (src[i] - '0').to_i64()
+        if n < (std.i64.MIN + digit) / 10 { fail Error { offset: start, reason: "integer does not fit 64 bits" } }
+        n = n * 10 - digit
+    }
+    if !negative && n == std.i64.MIN { fail Error { offset: start, reason: "integer does not fit 64 bits" } }
+    at = end + 1
+    if negative { n } else { -n }
+}
+
+priv fn read_bytes(src: [u8], mut at: u64) -> Vec<u8> fails { Error } {
+    let start = at
+    let end = digits(src, start)?
+    if end == src.len() || src[end] != ':' { fail Error { offset: end, reason: "expected :" } }
+    let from = end + 1
+    let left = src.len() - from
+    let size: u64 = 0
+    for i in start..end {
+        size = size * 10 + (src[i] - '0').to_u64()
+        if size > left { fail Error { offset: start, reason: "string is longer than the input" } }
+    }
+    at = from + size
+    src[from..at].to_vec()
+}
+
+priv fn before(a: [u8], b: [u8]) -> bool {
+    for i in 0..std.num.min(a.len(), b.len()) {
+        if a[i] != b[i] { return a[i] < b[i] }
+    }
+    a.len() < b.len()
+}
+
+/// Writes a value. Keys are sorted for you. Duplicate keys and more than 64 nested lists or
+/// dictionaries are errors.
+pub fn write(value: Value) -> Vec<u8> fails { Error } {
+    let out: Vec<u8> = []
+    emit(mut out, value, 0)?
+    out
+}
+
+priv fn emit(mut out: Vec<u8>, value: Value, depth: u64) fails { Error } {
+    match value {
+        .Integer(n) => out.push_bytes("i${n}e"),
+        .Bytes(bytes) => emit_bytes(mut out, bytes),
+        .List(items) => {
+            if depth == MAX_DEPTH { fail Error { offset: 0, reason: "nested too deeply" } }
+            out.push('l')
+            for item in items { emit(mut out, item, depth + 1)? }
+            out.push('e')
+        },
+        .Dict(entries) => {
+            if depth == MAX_DEPTH { fail Error { offset: 0, reason: "nested too deeply" } }
+            let order: Vec<u64> = []
+            for i in 0..entries.len() { order.push(i) }
+            order.sort_by { a, b => if before(entries[a].key, entries[b].key) { .Less } else if before(entries[b].key, entries[a].key) { .Greater } else { .Equal } }
+            out.push('d')
+            for i in 0..order.len() {
+                let entry = entries[order[i]]
+                if i > 0 && std.bytes.eq(entries[order[i - 1]].key, entry.key) { fail Error { offset: 0, reason: "duplicate key" } }
+                emit_bytes(mut out, entry.key)
+                emit(mut out, entry.value, depth + 1)?
+            }
+            out.push('e')
+        },
+    }
+}
+
+priv fn emit_bytes(mut out: Vec<u8>, bytes: [u8]) {
+    out.push_bytes("${bytes.len()}:")
+    out.push_bytes(bytes)
+}
