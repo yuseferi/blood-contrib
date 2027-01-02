@@ -1,0 +1,100 @@
+namespace bencode.tests
+
+priv fn reads(src: [u8]) -> bencode.Value {
+    let .Ok(value) = try bencode.parse(src) else { assert false; return .Integer(0) }
+    value
+}
+
+priv fn writes(value: bencode.Value) -> str {
+    let .Ok(out) = try bencode.write(value) else { assert false; return "" }
+    out.to_str() ?? "not UTF-8"
+}
+
+// The error as "offset reason", or "" if the input was accepted.
+priv fn problem(src: [u8]) -> str {
+    match try bencode.parse(src) {
+        .Ok(_) => "",
+        .Err(e) => "${e.offset} ${e.reason}",
+    }
+}
+
+test "the README example" {
+    let src = "d8:announce19:http://tracker.test4:infod6:lengthi1024e4:name5:a.isoee"
+    let torrent = reads(src)
+    let .Some(info) = torrent.get("info") else { assert false; return }
+    assert info.get("length") is .Some(.Integer(1024))
+    let .Some(.Bytes(name)) = info.get("name") else { assert false; return }
+    assert std.bytes.eq(name, "a.iso")
+    assert writes(torrent) == src
+    assert torrent.get("missing").is_none() && bencode.Value.Integer(1).get("info").is_none()
+}
+
+test "the examples of BEP 3 are read and written back" {
+    for src in ["4:spam", "0:", "i3e", "i-3e", "i0e", "l4:spam4:eggse", "d3:cow3:moo4:spam4:eggse", "d4:spaml1:a1:bee", "le", "de"] {
+        assert writes(reads(src)) == src
+    }
+}
+
+test "strings keep every byte" {
+    let src = b"4:\x00\xff:e"
+    let .Bytes(bytes) = reads(src) else { assert false; return }
+    assert std.bytes.eq(bytes, b"\x00\xff:e")
+    let .Ok(out) = try bencode.write(.Bytes(bytes)) else { assert false; return }
+    assert std.bytes.eq(out, src)
+}
+
+test "integers reach both ends of i64 and no further" {
+    assert reads("i9223372036854775807e") is .Integer(9223372036854775807)
+    let .Integer(low) = reads("i-9223372036854775808e") else { assert false; return }
+    assert low == std.i64.MIN && writes(.Integer(low)) == "i-9223372036854775808e"
+    for n in ["9223372036854775808", "-9223372036854775809", "18446744073709551616", "99999999999999999999999"] {
+        assert problem("i${n}e") == "1 integer does not fit 64 bits"
+    }
+}
+
+test "input that is not canonical is an error at the right place" {
+    assert problem("") == "0 expected a value"
+    assert problem("x") == "0 expected a value"
+    assert problem("-1:a") == "0 expected a value"
+    assert problem("i03e") == "1 leading zero"
+    assert problem("i-0e") == "1 negative zero"
+    assert problem("i-03e") == "2 leading zero"
+    assert problem("i-e") == "2 expected a digit"
+    assert problem("i+1e") == "1 expected a digit"
+    assert problem("i1.5e") == "2 expected e"
+    assert problem("03:abc") == "0 leading zero"
+    assert problem("3abc") == "1 expected :"
+    assert problem("4:abc") == "0 string is longer than the input"
+    assert problem("99999999999999999999999999:a") == "0 string is longer than the input"
+    assert problem("i1ei2e") == "3 unexpected bytes after the value"
+    assert problem("di1e1:ae") == "1 expected a string as key"
+    assert problem("d1:ae") == "4 expected a value"
+    assert problem("d1:bi1e1:ai2ee") == "7 keys must be sorted and unique"
+    assert problem("d1:ai1e1:ai2ee") == "7 keys must be sorted and unique"
+    assert problem("d2:aai1e1:ai2ee") == "8 keys must be sorted and unique"
+}
+
+test "every cut of a valid document is an error" {
+    let src = "d4:listl1:ai-12ed0:leee3:numi7ee"
+    assert problem(src) == ""
+    for i in 0..src.len() { assert problem(src[..i]) != "" }
+}
+
+test "keys are sorted as bytes when writing" {
+    let entries: Vec<bencode.Entry> = []
+    for key in ["b", "aa", "", "B", "a"] { entries.push(bencode.Entry { key: std.bytes.of_str(key), value: .Integer(1) }) }
+    assert writes(.Dict(entries)) == "d0:i1e1:Bi1e1:ai1e2:aai1e1:bi1ee"
+    let twice: Vec<bencode.Entry> = []
+    for key in ["a", "b", "a"] { twice.push(bencode.Entry { key: std.bytes.of_str(key), value: .Integer(1) }) }
+    let .Err(e) = try bencode.write(.Dict(twice)) else { assert false; return }
+    assert e.reason == "duplicate key"
+}
+
+test "64 nested lists are fine, and 65 are an error" {
+    let deep = "${"l".repeat(64)}${"e".repeat(64)}"
+    assert writes(reads(deep)) == deep
+    assert problem("l${deep}e") == "64 nested too deeply"
+    assert problem("l".repeat(100_000)) == "64 nested too deeply"
+    let .Err(e) = try bencode.write(.List([reads(deep)])) else { assert false; return }
+    assert e.reason == "nested too deeply"
+}

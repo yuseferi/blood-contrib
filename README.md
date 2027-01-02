@@ -10,6 +10,7 @@ This is a community project. It is not part of Blood, and the Blood team does no
 
 | Package | What it does | Maintainer |
 |---|---|---|
+| [bencode](packages/bencode) | Reads and writes bencode, the format of BitTorrent files | @danyalyrn |
 | [dockerfile](packages/dockerfile) | Reads Dockerfiles into their instructions | @yuseferi |
 | [editorconfig](packages/editorconfig) | Reads EditorConfig files and finds the settings for a path | @zakarm |
 | [glob](packages/glob) | Matches file paths against glob patterns (*, **, ?, [a-z]) | @PriyanujBora |
