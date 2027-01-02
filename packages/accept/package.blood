@@ -1,0 +1,5 @@
+/// Reads the HTTP headers Accept, Accept-Language and Accept-Encoding, and picks the best offer.
+Package {
+    name: "accept"
+    caps: []
+}
